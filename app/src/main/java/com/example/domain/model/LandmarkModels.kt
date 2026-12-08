@@ -37,6 +37,37 @@ enum class TrackingMode(
     )
 }
 
+enum class SpeedPreset(
+    val label: String,
+    val analysisWidth: Int,
+    val analysisHeight: Int,
+    val poseModelAsset: String,
+    val preferGpu: Boolean
+) {
+    FAST(
+        label = "Tez (GPU)",
+        analysisWidth = 320,
+        analysisHeight = 240,
+        poseModelAsset = "pose_landmarker_lite.task",
+        preferGpu = true
+    ),
+    ACCURATE(
+        label = "Aniq (Full)",
+        analysisWidth = 480,
+        analysisHeight = 360,
+        poseModelAsset = "pose_landmarker_full.task",
+        preferGpu = false
+    )
+}
+
+enum class ArEffectType(val label: String) {
+    NONE("Oddiy"),
+    CYBER_VISOR("Kiber Ko'zoynak"),
+    NEON_CROWN_WINGS("Toj + Qanot"),
+    HAND_AURA("Kaft Energiyasi"),
+    HOLO_FACE_MASK("3D Yuz To'ri")
+}
+
 data class Point3D(
     val x: Float,
     val y: Float,
@@ -86,13 +117,27 @@ data class BodyPostureResult(
     val velocityNormPerSec: Float
 )
 
+data class FaceBlendshapes(
+    val jawOpen: Float = 0f,
+    val mouthSmileLeft: Float = 0f,
+    val mouthSmileRight: Float = 0f,
+    val eyeBlinkLeft: Float = 0f,
+    val eyeBlinkRight: Float = 0f,
+    val browInnerUp: Float = 0f,
+    val mouthPucker: Float = 0f,
+    val cheekPuff: Float = 0f
+) {
+    val avgSmile: Float get() = (mouthSmileLeft + mouthSmileRight) * 0.5f
+}
+
 data class FaceAnalysisResult(
     val landmarks: List<Point3D>,
     val headYawDegrees: Float,
     val headPitchDegrees: Float,
     val headRollDegrees: Float,
     val mouthOpenRatio: Float,
-    val expressionLabel: String
+    val expressionLabel: String,
+    val blendshapes: FaceBlendshapes? = null
 )
 
 data class MotionTrailPoint(
@@ -112,5 +157,6 @@ data class HolisticFrameResult(
     val face: FaceAnalysisResult? = null,
     val bodyPosture: BodyPostureResult? = null,
     val inferenceTimeMs: Long = 0L,
-    val totalLandmarksCount: Int = 0
+    val totalLandmarksCount: Int = 0,
+    val activeDelegateLabel: String = "CPU"
 )

@@ -3,10 +3,14 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import android.provider.Settings
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -19,6 +23,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,17 +49,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FaceRetouchingNatural
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.FrontHand
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,13 +91,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -91,9 +105,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.domain.model.ArEffectType
+import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
+import com.example.domain.puppet.MotionPuppetWarper
+import com.example.media.LiveRecordingHandle
 import com.example.ml.HolisticVisionEngine
 import com.example.ui.MainViewModel
+import com.example.ui.components.ArEffectsOverlay
+import com.example.ui.components.ArEffectsRenderer
 import com.example.ui.components.BodyPostureDetailCard
 import com.example.ui.components.FaceAnalysisCard
 import com.example.ui.components.HandDetailCard
@@ -101,18 +121,18 @@ import com.example.ui.components.OverlayScaleMode
 import com.example.ui.components.SkeletonOverlayCanvas
 import com.example.ui.components.TelemetryBadge
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMint
 import com.example.ui.theme.MonoTelemetryStyle
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateBorder
-import com.example.ui.theme.SlateCard
 import com.example.ui.theme.SlateElevated
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextSecondary
 import com.google.mediapipe.tasks.vision.core.RunningMode
+import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 
 @Composable
 fun LiveCameraScreen(
@@ -136,12 +156,27 @@ fun LiveCameraScreen(
         permissionRequestedOnce = true
     }
 
+    val puppetPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadLivePuppetPhoto(uri)
+        }
+    }
+
     val liveState by viewModel.liveState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
 
     LaunchedEffect(liveState.savedToastCounter) {
         if (liveState.savedToastCounter > 0) {
             onShowMessage(context.getString(R.string.snapshot_saved))
+        }
+    }
+
+    LaunchedEffect(liveState.recordedVideoToastCounter) {
+        val exported = liveState.lastRecordedVideo
+        if (liveState.recordedVideoToastCounter > 0 && exported != null) {
+            onShowMessage("MP4 saqlandi: ${exported.fileName}")
         }
     }
 
@@ -163,15 +198,22 @@ fun LiveCameraScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentMode by rememberUpdatedState(prefs.trackingMode)
+    val currentSpeedPreset by rememberUpdatedState(prefs.speedPreset)
     val currentIsFront by rememberUpdatedState(liveState.isFrontCamera)
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val recordingExecutor = remember { Executors.newSingleThreadExecutor() }
     val visionEngine = remember {
         HolisticVisionEngine(context.applicationContext, RunningMode.VIDEO)
     }
+    val puppetWarper = remember { MotionPuppetWarper() }
+    var activeRecording by remember { mutableStateOf<LiveRecordingHandle?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            activeRecording?.stopAndPublish()
+            activeRecording = null
+            recordingExecutor.shutdownNow()
             analysisExecutor.shutdownNow()
             visionEngine.close()
         }
@@ -184,7 +226,8 @@ fun LiveCameraScreen(
         }
     }
 
-    LaunchedEffect(liveState.isFrontCamera, prefs.trackingMode) {
+    // Rebind CameraX whenever lens, tracking mode, or speed preset (320x240 vs 480x360) changes
+    LaunchedEffect(liveState.isFrontCamera, prefs.trackingMode, prefs.speedPreset) {
         visionEngine.resetMotion()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
@@ -196,7 +239,7 @@ fun LiveCameraScreen(
             val resolutionSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
-                        Size(640, 480),
+                        Size(prefs.speedPreset.analysisWidth, prefs.speedPreset.analysisHeight),
                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                     )
                 )
@@ -213,7 +256,8 @@ fun LiveCameraScreen(
                     val result = visionEngine.analyzeCameraFrame(
                         imageProxy = imageProxy,
                         mode = currentMode,
-                        isFrontCamera = currentIsFront
+                        isFrontCamera = currentIsFront,
+                        preset = currentSpeedPreset
                     )
                     viewModel.onLiveFrameAnalyzed(result)
                 } finally {
@@ -239,28 +283,257 @@ fun LiveCameraScreen(
         }, ContextCompat.getMainExecutor(context))
     }
 
+    // Live 20 FPS MP4 recording loop capturing camera/puppet + AR overlay
+    LaunchedEffect(liveState.isRecordingMp4) {
+        if (liveState.isRecordingMp4) {
+            val handle = runCatching {
+                viewModel.mp4Exporter.startLiveRecording(width = 544, height = 720, fps = 20)
+            }.getOrNull()
+            if (handle == null) {
+                viewModel.setRecordingMp4(false)
+                onShowMessage("Video yozishni boshlab bo'lmadi.")
+                return@LaunchedEffect
+            }
+            activeRecording = handle
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+                color = AndroidColor.parseColor("#00E5FF")
+            }
+            val bgPaint = Paint().apply { color = AndroidColor.parseColor("#090D16") }
+
+            while (liveState.isRecordingMp4 && activeRecording === handle) {
+                val frameBmp = previewView.bitmap
+                val snapshotResult = liveState.latestResult
+                val snapshotEffect = prefs.arEffect
+                val snapshotPuppet = liveState.puppetTarget
+                val snapshotSignal = liveState.livePuppetSignal
+                val fullPuppet = liveState.isPuppetFullScreen
+
+                recordingExecutor.execute {
+                    runCatching {
+                        handle.writeFrame { canvas ->
+                            val cw = handle.width.toFloat()
+                            val ch = handle.height.toFloat()
+                            canvas.drawRect(0f, 0f, cw, ch, bgPaint)
+
+                            if (fullPuppet && snapshotPuppet != null) {
+                                puppetWarper.renderWarpedPuppet(
+                                    canvas = canvas,
+                                    canvasWidth = cw,
+                                    canvasHeight = ch,
+                                    target = snapshotPuppet,
+                                    signal = snapshotSignal,
+                                    cropToFill = true
+                                )
+                            } else {
+                                if (frameBmp != null && !frameBmp.isRecycled) {
+                                    canvas.drawBitmap(frameBmp, null, RectF(0f, 0f, cw, ch), null)
+                                    frameBmp.recycle()
+                                }
+                                if (snapshotResult != null && snapshotEffect != ArEffectType.NONE) {
+                                    ArEffectsRenderer.drawEffect(
+                                        canvas = canvas,
+                                        canvasWidth = cw,
+                                        canvasHeight = ch,
+                                        result = snapshotResult,
+                                        effect = snapshotEffect,
+                                        fillCenter = true
+                                    )
+                                }
+                                if (snapshotPuppet != null) {
+                                    val pipW = cw * 0.36f
+                                    val pipH = ch * 0.32f
+                                    val pipLeft = cw - pipW - 20f
+                                    val pipTop = 24f
+                                    canvas.save()
+                                    canvas.translate(pipLeft, pipTop)
+                                    canvas.clipRect(0f, 0f, pipW, pipH)
+                                    puppetWarper.renderWarpedPuppet(
+                                        canvas = canvas,
+                                        canvasWidth = pipW,
+                                        canvasHeight = pipH,
+                                        target = snapshotPuppet,
+                                        signal = snapshotSignal,
+                                        cropToFill = true
+                                    )
+                                    canvas.restore()
+                                    canvas.drawRoundRect(
+                                        pipLeft,
+                                        pipTop,
+                                        pipLeft + pipW,
+                                        pipTop + pipH,
+                                        16f,
+                                        16f,
+                                        borderPaint
+                                    )
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        frameBmp?.recycle()
+                    }
+                }
+                delay(50L)
+            }
+        } else {
+            val handle = activeRecording
+            if (handle != null) {
+                activeRecording = null
+                recordingExecutor.execute {
+                    val exported = handle.stopAndPublish()
+                    ContextCompat.getMainExecutor(context).execute {
+                        viewModel.onLiveRecordingCompleted(exported)
+                    }
+                }
+            }
+        }
+    }
+
+    val puppetTarget = liveState.puppetTarget
+    val fullPuppetActive = puppetTarget != null && liveState.isPuppetFullScreen
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
-        // 1. Live Camera Feed
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize()
-        )
+        // 1. Primary Viewport: either Camera Feed or Full-Screen Warped Photo Puppet
+        if (fullPuppetActive && puppetTarget != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                puppetWarper.renderWarpedPuppet(
+                    canvas = drawContext.canvas.nativeCanvas,
+                    canvasWidth = size.width,
+                    canvasHeight = size.height,
+                    target = puppetTarget,
+                    signal = liveState.livePuppetSignal,
+                    cropToFill = true
+                )
+            }
+        } else {
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize()
+            )
+            SkeletonOverlayCanvas(
+                result = liveState.latestResult,
+                scaleMode = OverlayScaleMode.FILL_CENTER,
+                showAngles = prefs.showAngleLabels,
+                showTrail = prefs.showMotionTrail,
+                showFaceMesh = prefs.showFaceMesh && prefs.trackingMode.enableFace,
+                leftWristTrail = liveState.leftWristTrail,
+                rightWristTrail = liveState.rightWristTrail,
+                modifier = Modifier.fillMaxSize()
+            )
+            ArEffectsOverlay(
+                result = liveState.latestResult,
+                effect = prefs.arEffect,
+                scaleMode = OverlayScaleMode.FILL_CENTER,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-        // 2. Real-time Holistic Skeleton + 21-pt Palm + 478-pt Face Overlay
-        SkeletonOverlayCanvas(
-            result = liveState.latestResult,
-            scaleMode = OverlayScaleMode.FILL_CENTER,
-            showAngles = prefs.showAngleLabels,
-            showTrail = prefs.showMotionTrail,
-            showFaceMesh = prefs.showFaceMesh && prefs.trackingMode.enableFace,
-            leftWristTrail = liveState.leftWristTrail,
-            rightWristTrail = liveState.rightWristTrail,
-            modifier = Modifier.fillMaxSize()
-        )
+        // 2. Floating Split-Screen Puppet Window OR Camera PiP (when in Full Puppet mode)
+        if (puppetTarget != null) {
+            val cardModifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp, bottom = 70.dp)
+                .size(width = 164.dp, height = 224.dp)
+
+            if (!fullPuppetActive) {
+                Surface(
+                    color = SlateSurface,
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(1.5.dp, ElectricCyan),
+                    tonalElevation = 8.dp,
+                    modifier = cardModifier.testTag("live_puppet_split_card")
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            puppetWarper.renderWarpedPuppet(
+                                canvas = drawContext.canvas.nativeCanvas,
+                                canvasWidth = size.width,
+                                canvasHeight = size.height,
+                                target = puppetTarget,
+                                signal = liveState.livePuppetSignal,
+                                cropToFill = true
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MiniOverlayIconButton(
+                                icon = Icons.Rounded.Fullscreen,
+                                contentDescription = "To'liq ekran qo'g'irchoq",
+                                onClick = viewModel::togglePuppetFullScreen,
+                                testTag = "puppet_fullscreen_button"
+                            )
+                            MiniOverlayIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Qo'g'irchoqni yopish",
+                                onClick = viewModel::clearLivePuppet,
+                                testTag = "puppet_close_button"
+                            )
+                        }
+                        Surface(
+                            color = ObsidianBg.copy(alpha = 0.78f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = "JONLI RASM",
+                                style = MonoTelemetryStyle,
+                                color = ElectricCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Full-screen puppet mode: tiny camera PiP box + restore controls
+                Surface(
+                    color = SlateSurface,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.5.dp, EmeraldMint),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 12.dp, bottom = 70.dp)
+                        .size(width = 112.dp, height = 152.dp)
+                        .testTag("puppet_camera_pip")
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AndroidView(
+                            factory = { previewView },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MiniOverlayIconButton(
+                                icon = Icons.Rounded.FullscreenExit,
+                                contentDescription = "Kichraytirish",
+                                onClick = viewModel::togglePuppetFullScreen,
+                                testTag = "puppet_exit_fullscreen_button"
+                            )
+                            MiniOverlayIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Qo'g'irchoqni yopish",
+                                onClick = viewModel::clearLivePuppet,
+                                testTag = "puppet_close_button"
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // 3. Top Gradient Scrim & Tactical HUD Controls
         Box(
@@ -269,7 +542,7 @@ fun LiveCameraScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            ObsidianBg.copy(alpha = 0.85f),
+                            ObsidianBg.copy(alpha = 0.88f),
                             ObsidianBg.copy(alpha = 0.35f),
                             Color.Transparent
                         )
@@ -285,17 +558,18 @@ fun LiveCameraScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Live Telemetry Pill: Active Landmarks + FPS + Latency
+                    // Live Telemetry Pill: Active Landmarks + FPS + Latency + GPU/CPU
                     val activePts = liveState.latestResult?.totalLandmarksCount ?: 0
                     val latency = liveState.latestResult?.inferenceTimeMs ?: 0L
+                    val delegateLabel = liveState.latestResult?.activeDelegateLabel ?: "CPU"
                     Surface(
-                        color = SlateSurface.copy(alpha = 0.86f),
+                        color = SlateSurface.copy(alpha = 0.88f),
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -303,9 +577,9 @@ fun LiveCameraScreen(
                                     .clip(CircleShape)
                                     .background(if (activePts > 0) EmeraldMint else AmberGold)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(7.dp))
                             Text(
-                                text = "$activePts nuqta • ${liveState.fps} FPS • ${latency}ms",
+                                text = "$activePts • ${liveState.fps}FPS • ${latency}ms • $delegateLabel",
                                 style = MonoTelemetryStyle,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -338,22 +612,51 @@ fun LiveCameraScreen(
                     }
                 }
 
-                // Mode Selector Strip (To'liq 553 / Tana+Kaft 75 / Kaft 42 / Tana 33)
+                // Speed Preset (Tez/GPU vs Aniq/Full) + Landmark Mode Strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val isFast = prefs.speedPreset == SpeedPreset.FAST
+                    Surface(
+                        color = if (isFast) AmberGold else SlateElevated.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (isFast) AmberGold else ElectricCyan),
+                        modifier = Modifier
+                            .testTag("speed_preset_toggle")
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                viewModel.setSpeedPreset(if (isFast) SpeedPreset.ACCURATE else SpeedPreset.FAST)
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = if (isFast) ObsidianBg else ElectricCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = prefs.speedPreset.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isFast) ObsidianBg else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
                     TrackingMode.entries.forEach { mode ->
                         val selected = prefs.trackingMode == mode
                         Surface(
                             color = if (selected) ElectricCyan else SlateSurface.copy(alpha = 0.84f),
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) ElectricCyan else SlateBorder
-                            ),
+                            border = BorderStroke(1.dp, if (selected) ElectricCyan else SlateBorder),
                             modifier = Modifier
                                 .testTag("mode_chip_${mode.name.lowercase()}")
                                 .minimumInteractiveComponentSize()
@@ -364,7 +667,7 @@ fun LiveCameraScreen(
                                 text = mode.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                             )
                         }
                     }
@@ -372,19 +675,185 @@ fun LiveCameraScreen(
             }
         }
 
-        // 4. Bottom Telemetry Dock
-        LiveTelemetryDock(
-            viewModel = viewModel,
+        // 4. Bottom AR + Puppet Studio Strip + Telemetry Dock
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        )
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // AR Filters + Live Photo Puppet + MP4 REC Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Record Live AR/Puppet MP4 Button
+                Surface(
+                    color = if (liveState.isRecordingMp4) CoralAlert else SlateSurface.copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, if (liveState.isRecordingMp4) CoralAlert else SlateBorder),
+                    modifier = Modifier
+                        .testTag("live_record_mp4_button")
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            viewModel.setRecordingMp4(!liveState.isRecordingMp4)
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (liveState.isRecordingMp4) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
+                            contentDescription = "MP4 yozish",
+                            tint = if (liveState.isRecordingMp4) ObsidianBg else CoralAlert,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (liveState.isRecordingMp4) "TO'XTATISH" else "REC MP4",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (liveState.isRecordingMp4) ObsidianBg else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // Live Photo Puppet Picker Button
+                Surface(
+                    color = if (puppetTarget != null) EmeraldMint else SlateSurface.copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, if (puppetTarget != null) EmeraldMint else ElectricCyan.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .testTag("pick_live_puppet_button")
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !liveState.isPreparingPuppet) {
+                            puppetPhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        if (liveState.isPreparingPuppet) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ElectricCyan
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.FaceRetouchingNatural,
+                                contentDescription = null,
+                                tint = if (puppetTarget != null) ObsidianBg else ElectricCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.live_puppet_pick),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (puppetTarget != null) ObsidianBg else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // AR Masks / 3D Effects
+                ArEffectType.entries.forEach { effect ->
+                    val selected = prefs.arEffect == effect
+                    Surface(
+                        color = if (selected) ElectricCyan else SlateSurface.copy(alpha = 0.86f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (selected) ElectricCyan else SlateBorder),
+                        modifier = Modifier
+                            .testTag("ar_effect_${effect.name.lowercase()}")
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable { viewModel.setArEffect(effect) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            if (effect != ArEffectType.NONE) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (selected) ObsidianBg else AmberGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = effect.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            LiveTelemetryDock(
+                viewModel = viewModel,
+                onShareRecordedVideo = { uri ->
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "video/mp4"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "MP4 videoni ulashish"))
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniOverlayIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .testTag(testTag)
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Surface(
+            color = ObsidianBg.copy(alpha = 0.78f),
+            shape = CircleShape,
+            modifier = Modifier.size(34.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun LiveTelemetryDock(
     viewModel: MainViewModel,
+    onShareRecordedVideo: (Uri) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val liveState by viewModel.liveState.collectAsStateWithLifecycle()
@@ -393,9 +862,7 @@ private fun LiveTelemetryDock(
     val hands = result?.hands.orEmpty()
 
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 620.dp),
+        modifier = modifier,
         color = SlateSurface.copy(alpha = 0.92f),
         shape = MaterialTheme.shapes.large,
         border = BorderStroke(1.dp, SlateBorder),
@@ -427,6 +894,19 @@ private fun LiveTelemetryDock(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val lastClip = liveState.lastRecordedVideo
+                    if (lastClip != null) {
+                        FilledTonalButton(
+                            onClick = { onShareRecordedVideo(lastClip.uri) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .testTag("share_last_live_mp4_button")
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Text("MP4", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
                     FilledTonalButton(
                         onClick = viewModel::saveLiveSnapshot,
                         enabled = result != null && result.totalLandmarksCount > 0,
@@ -464,7 +944,6 @@ private fun LiveTelemetryDock(
                 }
             }
 
-            // Live Palm Shape Pills (always visible when hands detected!)
             if (hands.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -504,7 +983,6 @@ private fun LiveTelemetryDock(
                                     maxLines = 1
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                // 5-finger visual mini indicator bar
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     hand.shape.fingers.forEach { f ->
                                         Box(
@@ -537,7 +1015,6 @@ private fun LiveTelemetryDock(
                 )
             }
 
-            // Expandable Full Biomechanical Breakdown
             AnimatedVisibility(
                 visible = liveState.isInspectorExpanded && result != null,
                 enter = expandVertically(),

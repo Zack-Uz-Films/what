@@ -7,18 +7,27 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AnalysisSnapshotEntity
 import com.example.data.local.MotionScanDatabase
 import com.example.data.local.OverlayPreferences
 import com.example.data.local.UserPreferencesRepository
+import com.example.domain.model.ArEffectType
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.MotionTrailPoint
+import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
+import com.example.domain.puppet.MotionDriveSignal
+import com.example.domain.puppet.MotionPuppetWarper
+import com.example.domain.puppet.PuppetTargetModel
+import com.example.media.ExportedVideoResult
+import com.example.media.Mp4VideoExporter
 import com.example.ml.HolisticVisionEngine
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +50,29 @@ sealed interface PhotoAnalysisUiState {
     data class Error(val message: String) : PhotoAnalysisUiState
 }
 
+sealed interface TransferJobState {
+    data object Idle : TransferJobState
+    data class Rendering(
+        val progress: Float,
+        val stageLabel: String,
+        val previewFrame: Bitmap?
+    ) : TransferJobState
+    data class Completed(val exported: ExportedVideoResult) : TransferJobState
+    data class Error(val message: String) : TransferJobState
+}
+
+data class VideoTransferUiState(
+    val targetBitmap: Bitmap? = null,
+    val targetModel: PuppetTargetModel? = null,
+    val targetLandmarksCount: Int = 0,
+    val isPreparingTarget: Boolean = false,
+    val drivingVideoUri: Uri? = null,
+    val drivingVideoName: String? = null,
+    val selectedArEffect: ArEffectType = ArEffectType.NONE,
+    val includePipSource: Boolean = true,
+    val jobState: TransferJobState = TransferJobState.Idle
+)
+
 data class LiveCameraUiState(
     val latestResult: HolisticFrameResult? = null,
     val fps: Int = 0,
@@ -48,7 +80,14 @@ data class LiveCameraUiState(
     val isInspectorExpanded: Boolean = false,
     val rightWristTrail: List<MotionTrailPoint> = emptyList(),
     val leftWristTrail: List<MotionTrailPoint> = emptyList(),
-    val savedToastCounter: Int = 0
+    val savedToastCounter: Int = 0,
+    val puppetTarget: PuppetTargetModel? = null,
+    val livePuppetSignal: MotionDriveSignal = MotionDriveSignal(),
+    val isPuppetFullScreen: Boolean = false,
+    val isPreparingPuppet: Boolean = false,
+    val isRecordingMp4: Boolean = false,
+    val recordedVideoToastCounter: Int = 0,
+    val lastRecordedVideo: ExportedVideoResult? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,6 +99,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val imageEngine by lazy {
         HolisticVisionEngine(application.applicationContext, RunningMode.IMAGE)
     }
+    private val liveWarper = MotionPuppetWarper()
+    val mp4Exporter by lazy { Mp4VideoExporter(application.applicationContext) }
 
     val preferences: StateFlow<OverlayPreferences> = prefsRepo.preferencesFlow
         .stateIn(
@@ -81,6 +122,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _photoState = MutableStateFlow<PhotoAnalysisUiState>(PhotoAnalysisUiState.Empty)
     val photoState: StateFlow<PhotoAnalysisUiState> = _photoState.asStateFlow()
 
+    private val _transferState = MutableStateFlow(VideoTransferUiState())
+    val transferState: StateFlow<VideoTransferUiState> = _transferState.asStateFlow()
+
+    private var transferJob: Job? = null
+
     private var frameCounter = 0
     private var lastFpsWindowMs = SystemClock.elapsedRealtime()
     private var currentFps = 0
@@ -93,6 +139,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentFps = ((frameCounter * 1000f) / elapsed).roundToInt()
             frameCounter = 0
             lastFpsWindowMs = now
+        }
+
+        val currentPuppet = _liveState.value.puppetTarget
+        val nextSignal = if (currentPuppet != null) {
+            liveWarper.extractDriveSignal(
+                drivingFrame = result,
+                target = currentPuppet,
+                smoothingAlpha = 0.50f
+            )
+        } else {
+            _liveState.value.livePuppetSignal
         }
 
         _liveState.update { state ->
@@ -116,7 +173,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 latestResult = result,
                 fps = if (currentFps > 0) currentFps else state.fps,
                 leftWristTrail = nextLeftTrail,
-                rightWristTrail = nextRightTrail
+                rightWristTrail = nextRightTrail,
+                livePuppetSignal = nextSignal
             )
         }
     }
@@ -136,12 +194,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTrackingMode(mode: TrackingMode) {
-        viewModelScope.launch {
-            prefsRepo.setTrackingMode(mode)
-        }
+        viewModelScope.launch { prefsRepo.setTrackingMode(mode) }
         _liveState.update {
             it.copy(leftWristTrail = emptyList(), rightWristTrail = emptyList())
         }
+    }
+
+    fun setSpeedPreset(preset: SpeedPreset) {
+        viewModelScope.launch { prefsRepo.setSpeedPreset(preset) }
+    }
+
+    fun setArEffect(effect: ArEffectType) {
+        viewModelScope.launch { prefsRepo.setArEffect(effect) }
     }
 
     fun toggleShowAngles() {
@@ -159,6 +223,202 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setShowFaceMesh(next) }
     }
 
+    // --- Live Photo Puppet Controls ---
+    fun loadLivePuppetPhoto(uri: Uri) {
+        _liveState.update { it.copy(isPreparingPuppet = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bitmap = loadScaledOrientedBitmap(uri, maxDim = 960)
+                    ?: throw IllegalStateException("Rasmni o'qib bo'lmadi.")
+                val res = imageEngine.analyzeStaticBitmap(
+                    bitmap = bitmap,
+                    mode = TrackingMode.HOLISTIC,
+                    preset = SpeedPreset.ACCURATE
+                )
+                liveWarper.resetSmoothing()
+                val model = liveWarper.buildTargetModel(bitmap, res)
+                withContext(Dispatchers.Main) {
+                    _liveState.update {
+                        it.copy(
+                            puppetTarget = model,
+                            livePuppetSignal = MotionDriveSignal(),
+                            isPreparingPuppet = false
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _liveState.update { it.copy(isPreparingPuppet = false) }
+                }
+            }
+        }
+    }
+
+    fun clearLivePuppet() {
+        liveWarper.resetSmoothing()
+        _liveState.update {
+            it.copy(
+                puppetTarget = null,
+                isPuppetFullScreen = false,
+                livePuppetSignal = MotionDriveSignal()
+            )
+        }
+    }
+
+    fun togglePuppetFullScreen() {
+        _liveState.update { it.copy(isPuppetFullScreen = !it.isPuppetFullScreen) }
+    }
+
+    fun setRecordingMp4(recording: Boolean) {
+        _liveState.update { it.copy(isRecordingMp4 = recording) }
+    }
+
+    fun onLiveRecordingCompleted(result: ExportedVideoResult?) {
+        _liveState.update {
+            if (result != null) {
+                it.copy(
+                    isRecordingMp4 = false,
+                    lastRecordedVideo = result,
+                    recordedVideoToastCounter = it.recordedVideoToastCounter + 1
+                )
+            } else {
+                it.copy(isRecordingMp4 = false)
+            }
+        }
+    }
+
+    // --- Video + Photo Studio Controls ---
+    fun selectTransferTargetPhoto(uri: Uri) {
+        _transferState.update {
+            it.copy(isPreparingTarget = true, jobState = TransferJobState.Idle)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bitmap = loadScaledOrientedBitmap(uri, maxDim = 960)
+                    ?: throw IllegalStateException("Rasmni ochib bo'lmadi.")
+                val result = imageEngine.analyzeStaticBitmap(
+                    bitmap = bitmap,
+                    mode = TrackingMode.HOLISTIC,
+                    preset = SpeedPreset.ACCURATE
+                )
+                val warper = MotionPuppetWarper()
+                val model = warper.buildTargetModel(bitmap, result)
+                withContext(Dispatchers.Main) {
+                    _transferState.update {
+                        it.copy(
+                            targetBitmap = bitmap,
+                            targetModel = model,
+                            targetLandmarksCount = result.totalLandmarksCount,
+                            isPreparingTarget = false
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _transferState.update {
+                        it.copy(
+                            isPreparingTarget = false,
+                            jobState = TransferJobState.Error(
+                                e.localizedMessage ?: "Rasm tahlilida xatolik."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectTransferDrivingVideo(uri: Uri) {
+        val displayName = resolveDisplayName(uri) ?: "Tanlangan video"
+        _transferState.update {
+            it.copy(
+                drivingVideoUri = uri,
+                drivingVideoName = displayName,
+                jobState = TransferJobState.Idle
+            )
+        }
+    }
+
+    fun setTransferArEffect(effect: ArEffectType) {
+        _transferState.update { it.copy(selectedArEffect = effect) }
+    }
+
+    fun toggleTransferPipSource() {
+        _transferState.update { it.copy(includePipSource = !it.includePipSource) }
+    }
+
+    fun startVideoMotionTransfer() {
+        val state = _transferState.value
+        val targetBitmap = state.targetBitmap ?: return
+        val targetModel = state.targetModel ?: return
+        val videoUri = state.drivingVideoUri ?: return
+        val speedPreset = preferences.value.speedPreset
+
+        transferJob?.cancel()
+        _transferState.update {
+            it.copy(
+                jobState = TransferJobState.Rendering(
+                    progress = 0.01f,
+                    stageLabel = "Tayyorlanmoqda...",
+                    previewFrame = null
+                )
+            )
+        }
+
+        transferJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val exported = mp4Exporter.exportVideoMotionTransfer(
+                    targetBitmap = targetBitmap,
+                    targetModel = targetModel,
+                    drivingVideoUri = videoUri,
+                    trackingMode = TrackingMode.HOLISTIC,
+                    speedPreset = speedPreset,
+                    arEffect = state.selectedArEffect,
+                    includePipSource = state.includePipSource,
+                    onProgress = { progress, stageLabel, previewBmp ->
+                        _transferState.update { cur ->
+                            cur.copy(
+                                jobState = TransferJobState.Rendering(
+                                    progress = progress,
+                                    stageLabel = stageLabel,
+                                    previewFrame = previewBmp ?: (cur.jobState as? TransferJobState.Rendering)?.previewFrame
+                                )
+                            )
+                        }
+                    }
+                )
+                withContext(Dispatchers.Main) {
+                    _transferState.update {
+                        it.copy(jobState = TransferJobState.Completed(exported))
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) {
+                    withContext(Dispatchers.Main) {
+                        _transferState.update { it.copy(jobState = TransferJobState.Idle) }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        _transferState.update {
+                            it.copy(
+                                jobState = TransferJobState.Error(
+                                    e.localizedMessage ?: "MP4 yaratishda xatolik yuz berdi."
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelVideoMotionTransfer() {
+        transferJob?.cancel()
+        transferJob = null
+        _transferState.update { it.copy(jobState = TransferJobState.Idle) }
+    }
+
+    // --- Snapshots & Static Photo Inspector ---
     fun saveLiveSnapshot() {
         val res = _liveState.value.latestResult ?: return
         val mode = preferences.value.trackingMode
@@ -210,7 +470,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val bitmap = loadScaledOrientedBitmap(uri)
                     ?: throw IllegalStateException("Rasmni o'qib bo'lmadi.")
-                val result = imageEngine.analyzeStaticBitmap(bitmap, mode)
+                val result = imageEngine.analyzeStaticBitmap(bitmap, mode, SpeedPreset.ACCURATE)
                 withContext(Dispatchers.Main) {
                     _photoState.value = PhotoAnalysisUiState.Success(
                         bitmap = bitmap,
@@ -233,7 +493,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _photoState.value = PhotoAnalysisUiState.Loading
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val result = imageEngine.analyzeStaticBitmap(current.bitmap, mode)
+                val result = imageEngine.analyzeStaticBitmap(current.bitmap, mode, SpeedPreset.ACCURATE)
                 withContext(Dispatchers.Main) {
                     _photoState.value = PhotoAnalysisUiState.Success(
                         bitmap = current.bitmap,
@@ -263,13 +523,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun loadScaledOrientedBitmap(uri: Uri): Bitmap? {
+    private fun resolveDisplayName(uri: Uri): String? {
+        val resolver = getApplication<Application>().contentResolver
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun loadScaledOrientedBitmap(uri: Uri, maxDim: Int = 1280): Bitmap? {
         val resolver = getApplication<Application>().contentResolver
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOpts)
         }
-        val maxDim = 1280
         var sampleSize = 1
         val largest = max(boundsOpts.outWidth, boundsOpts.outHeight)
         while (largest / sampleSize > maxDim) {
@@ -309,6 +577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        transferJob?.cancel()
         imageEngine.close()
     }
 }

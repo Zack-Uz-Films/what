@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
@@ -48,6 +50,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.PhotoAnalyzerScreen
 import com.example.ui.screens.TelemetryHistoryScreen
+import com.example.ui.screens.VideoTransferScreen
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.MotionScanTheme
 import com.example.ui.theme.ObsidianBg
@@ -57,6 +60,7 @@ import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
 
 const val ROUTE_LIVE = "live"
+const val ROUTE_VIDEO_TRANSFER = "video_transfer"
 const val ROUTE_PHOTO = "photo"
 const val ROUTE_HISTORY = "history"
 
@@ -75,6 +79,13 @@ private val NAV_ITEMS = listOf(
         selectedIcon = Icons.Rounded.Videocam,
         unselectedIcon = Icons.Outlined.Videocam,
         testTag = "nav_live"
+    ),
+    NavDestinationItem(
+        route = ROUTE_VIDEO_TRANSFER,
+        labelRes = R.string.nav_video_transfer,
+        selectedIcon = Icons.Rounded.MovieCreation,
+        unselectedIcon = Icons.Outlined.MovieCreation,
+        testTag = "nav_video_transfer"
     ),
     NavDestinationItem(
         route = ROUTE_PHOTO,
@@ -213,6 +224,12 @@ fun MotionScanApp(
                 ) {
                     composable(ROUTE_LIVE) {
                         LiveCameraScreen(
+                            viewModel = viewModel,
+                            onShowMessage = showMessage
+                        )
+                    }
+                    composable(ROUTE_VIDEO_TRANSFER) {
+                        VideoTransferScreen(
                             viewModel = viewModel,
                             onShowMessage = showMessage
                         )

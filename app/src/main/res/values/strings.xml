@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">MotionScan</string>
     <string name="nav_live">Kamera</string>
+    <string name="nav_video_transfer">Video+Rasm</string>
     <string name="nav_photo">Rasm tahlili</string>
     <string name="nav_history">Tarix</string>
     <string name="permission_title">Kamera ruxsati kerak</string>
@@ -17,4 +18,10 @@
     <string name="empty_history_title">Hali saqlangan tahlillar yo\'q</string>
     <string name="empty_history_desc">Kamera yoki Rasm tahlili bo\'limida holatni saqlang — barcha burchaklar, kaft shakllari va harakat tezligi shu yerda jamlanadi.</string>
     <string name="clear_history">Tarixni tozalash</string>
+    <string name="video_studio_title">Video + Rasm Studiyasi</string>
+    <string name="video_studio_subtitle">Videodagi barcha yuz va tana harakatlarini tanlangan shaxs rasmiga ko\'chiring va MP4 sifatida saqlang.</string>
+    <string name="pick_target_person">Shaxs rasmi</string>
+    <string name="pick_driving_video">Harakat videosi</string>
+    <string name="start_motion_transfer">Jonlantirish va MP4 saqlash</string>
+    <string name="live_puppet_pick">Rasmni jonlantirish</string>
 </resources>
