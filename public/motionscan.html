@@ -1,0 +1,1098 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MotionScan — To'liq 553 Nuqtali Tana, Kaft va Yuz Tahlili</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --surface: #111827;
+      --card: #162032;
+      --elevated: #1e293b;
+      --border: #2b3950;
+      --cyan: #00e5ff;
+      --mint: #10b981;
+      --gold: #f59e0b;
+      --iris: #818cf8;
+      --coral: #fb7185;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+
+    header {
+      padding: 12px 14px;
+      background: rgba(17, 24, 39, 0.94);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(10px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .dot-pulse {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--gold);
+      box-shadow: 0 0 10px var(--gold);
+    }
+
+    .dot-pulse.active {
+      background: var(--mint);
+      box-shadow: 0 0 12px var(--mint);
+    }
+
+    .brand h1 {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+
+    .stats-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid rgba(0, 229, 255, 0.45);
+      color: var(--cyan);
+    }
+
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    button, .file-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 9px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: 0.15s ease;
+    }
+
+    button.primary {
+      background: var(--cyan);
+      color: var(--bg);
+      border-color: var(--cyan);
+    }
+
+    button.active-chip {
+      background: rgba(0, 229, 255, 0.18);
+      color: var(--cyan);
+      border-color: var(--cyan);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .file-btn input { display: none; }
+
+    .stage-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 920px;
+      margin: 12px auto 0;
+      aspect-ratio: 3 / 4;
+      max-height: 68dvh;
+      background: #05080f;
+      border-radius: 18px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    @media (min-width: 720px) {
+      .stage-wrap {
+        aspect-ratio: 16 / 10;
+      }
+    }
+
+    video, img#photoPreview {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+
+    video.mirrored {
+      transform: scaleX(-1);
+    }
+
+    canvas#overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .landmark-breakdown {
+      position: absolute;
+      left: 10px;
+      bottom: 10px;
+      z-index: 5;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .mini-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      background: rgba(9, 13, 22, 0.82);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .stage-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 12px;
+      color: var(--muted);
+    }
+
+    .stage-placeholder strong {
+      color: var(--text);
+      font-size: 17px;
+    }
+
+    .error-banner {
+      max-width: 920px;
+      margin: 10px auto 0;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(251, 113, 133, 0.14);
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      color: var(--coral);
+      font-size: 13px;
+      display: none;
+    }
+
+    .telemetry-grid {
+      width: 100%;
+      max-width: 920px;
+      margin: 12px auto 28px;
+      padding: 0 12px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid currentColor;
+    }
+
+    .big-title {
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .sub-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .mini-box {
+      background: var(--elevated);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+
+    .mini-box span {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .mini-box strong {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      color: var(--cyan);
+    }
+
+    .bar-track {
+      height: 6px;
+      background: var(--elevated);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--mint), var(--gold));
+      transition: width 0.1s linear;
+    }
+
+    .fingers-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .finger-pill {
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .finger-pill.on {
+      border-color: var(--mint);
+      color: var(--mint);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="dot-pulse" id="statusDot"></div>
+      <h1>MotionScan Full 553</h1>
+    </div>
+    <div class="stats-pill" id="statsPill">0 / 553 nuqta • 0 FPS • 0ms</div>
+  </header>
+
+  <div class="controls-bar">
+    <button class="primary" id="btnStartCam">Kamerani yoqish</button>
+    <button id="btnFlipCam" disabled>Kamera: Old</button>
+    <label class="file-btn">
+      Rasm yuklash
+      <input type="file" id="fileInput" accept="image/*" capture="environment" />
+    </label>
+    <button class="mode-btn active-chip" data-mode="HOLISTIC">To'liq (553)</button>
+    <button class="mode-btn" data-mode="BODY_AND_HANDS">Tana + Kaft (75)</button>
+    <button class="mode-btn" data-mode="HANDS_ONLY">Kaft (42)</button>
+    <button class="mode-btn" data-mode="BODY_ONLY">Tana (33)</button>
+    <button class="active-chip" id="btnAngles">Burchak: Yoq</button>
+    <button class="active-chip" id="btnMesh">Yuz to'ri: Yoq</button>
+  </div>
+
+  <div class="error-banner" id="errorBanner"></div>
+
+  <div class="stage-wrap" id="stageWrap">
+    <video id="webcam" autoplay playsinline muted></video>
+    <img id="photoPreview" alt="Rasm" />
+    <canvas id="overlay"></canvas>
+    <div class="landmark-breakdown">
+      <span class="mini-chip" id="chipBody" style="color:var(--cyan)">Tana: 0/33</span>
+      <span class="mini-chip" id="chipHands" style="color:var(--mint)">Kaft: 0/42</span>
+      <span class="mini-chip" id="chipFace" style="color:var(--iris)">Yuz: 0/478</span>
+    </div>
+    <div class="stage-placeholder" id="placeholder">
+      <strong>To'liq 553 Nuqtali Biometrik Tahlil</strong>
+      <span>Butun tana (33 nuqta) + Ikkala kaft (21×2 nuqta) + To'liq yuz to'ri va ko'z qorachig'i (478 nuqta).</span>
+      <span style="font-size:12px;">"Kamerani yoqish" tugmasini bosing (HTTPS/localhost) yoki "Rasm yuklash" orqali telefon kamerasidan surat tanlang.</span>
+    </div>
+  </div>
+
+  <div class="telemetry-grid">
+    <div class="card">
+      <div class="card-head">
+        <span>TANA SHAKLI VA HARAKAT</span>
+        <span class="badge" id="bodyConfBadge" style="color: var(--cyan)">Kutilmoqda</span>
+      </div>
+      <div class="big-title" id="postureTitle">—</div>
+      <div class="sub-grid">
+        <div class="mini-box">
+          <span>Simmetriya</span>
+          <strong id="symmetryVal">—</strong>
+        </div>
+        <div class="mini-box">
+          <span>Umurtqa</span>
+          <strong id="spineVal">—</strong>
+        </div>
+        <div class="mini-box">
+          <span>Harakat</span>
+          <strong id="motionStateVal" style="color: var(--gold)">—</strong>
+        </div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="motionBar"></div></div>
+      <div class="sub-grid">
+        <div class="mini-box"><span>Ch. tirsak</span><strong id="lElbowVal">—</strong></div>
+        <div class="mini-box"><span>O'. tirsak</span><strong id="rElbowVal">—</strong></div>
+        <div class="mini-box"><span>Tizza (Ch/O')</span><strong id="kneeVal">—</strong></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span>KAFT VA BARMOQLAR (21×2 NUQTA)</span>
+        <span class="badge" id="handsBadge" style="color: var(--mint)">0 kaft</span>
+      </div>
+      <div id="handsContainer" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="color: var(--muted); font-size: 13px;">Kaftni kameraga ko'rsating...</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span>YUZ VA BOSH HOLATI (478 NUQTA)</span>
+        <span class="badge" id="faceBadge" style="color: var(--iris)">Kutilmoqda</span>
+      </div>
+      <div class="big-title" id="expressionTitle">—</div>
+      <div class="sub-grid">
+        <div class="mini-box"><span>Burilish (Yaw)</span><strong id="yawVal" style="color: var(--iris)">—</strong></div>
+        <div class="mini-box"><span>Egilish (Pitch)</span><strong id="pitchVal" style="color: var(--iris)">—</strong></div>
+        <div class="mini-box"><span>Qiyalik (Roll)</span><strong id="rollVal" style="color: var(--iris)">—</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      FilesetResolver,
+      PoseLandmarker,
+      HandLandmarker,
+      FaceLandmarker
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs";
+
+    const MODES = {
+      HOLISTIC:       { pose: true,  hands: true,  face: true,  max: 553, label: "To'liq (553)" },
+      BODY_AND_HANDS: { pose: true,  hands: true,  face: false, max: 75,  label: "Tana + Kaft (75)" },
+      HANDS_ONLY:     { pose: false, hands: true,  face: false, max: 42,  label: "Kaft (42)" },
+      BODY_ONLY:      { pose: true,  hands: false, face: false, max: 33,  label: "Tana (33)" }
+    };
+
+    let currentModeKey = "HOLISTIC";
+    let showAngles = true;
+    let showFaceTesselation = true;
+    let facingMode = "user";
+    let isLiveRunning = false;
+    let stream = null;
+    let currentRunningMode = "VIDEO";
+
+    let vision = null;
+    let poseLandmarker = null;
+    let handLandmarker = null;
+    let faceLandmarker = null;
+
+    let prevTimeMs = 0;
+    let prevJoints = null;
+    let smoothedVel = 0;
+    let smoothedIntensity = 0;
+    let prevRWY = null;
+    let waveCount = 0;
+    let lastWaveSign = 0;
+    let leftTrail = [];
+    let rightTrail = [];
+
+    let fpsCounter = 0;
+    let fpsWindowStart = performance.now();
+    let currentFps = 0;
+
+    const videoEl = document.getElementById("webcam");
+    const photoEl = document.getElementById("photoPreview");
+    const canvasEl = document.getElementById("overlay");
+    const ctx = canvasEl.getContext("2d");
+    const placeholderEl = document.getElementById("placeholder");
+    const errorBanner = document.getElementById("errorBanner");
+    const statusDot = document.getElementById("statusDot");
+    const statsPill = document.getElementById("statsPill");
+
+    const btnStartCam = document.getElementById("btnStartCam");
+    const btnFlipCam = document.getElementById("btnFlipCam");
+    const btnAngles = document.getElementById("btnAngles");
+    const btnMesh = document.getElementById("btnMesh");
+    const fileInput = document.getElementById("fileInput");
+
+    function showError(msg) {
+      errorBanner.textContent = msg;
+      errorBanner.style.display = "block";
+    }
+    function clearError() {
+      errorBanner.style.display = "none";
+    }
+
+    async function ensureModels(targetRunningMode) {
+      if (!vision) {
+        statsPill.textContent = "Modellar yuklanmoqda (553 nuqta)...";
+        vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm"
+        );
+      }
+      const cfg = MODES[currentModeKey];
+
+      if (cfg.pose && !poseLandmarker) {
+        poseLandmarker = await createWithFallback((delegate) =>
+          PoseLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
+              delegate
+            },
+            runningMode: targetRunningMode,
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.35,
+            minPosePresenceConfidence: 0.35,
+            minTrackingConfidence: 0.35
+          })
+        );
+      }
+      if (cfg.hands && !handLandmarker) {
+        handLandmarker = await createWithFallback((delegate) =>
+          HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task",
+              delegate
+            },
+            runningMode: targetRunningMode,
+            numHands: 2,
+            minHandDetectionConfidence: 0.35,
+            minHandPresenceConfidence: 0.35,
+            minTrackingConfidence: 0.35
+          })
+        );
+      }
+      if (cfg.face && !faceLandmarker) {
+        faceLandmarker = await createWithFallback((delegate) =>
+          FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
+              delegate
+            },
+            runningMode: targetRunningMode,
+            numFaces: 1,
+            minFaceDetectionConfidence: 0.35,
+            minFacePresenceConfidence: 0.35,
+            minTrackingConfidence: 0.35
+          })
+        );
+      }
+
+      if (currentRunningMode !== targetRunningMode) {
+        if (poseLandmarker) await poseLandmarker.setOptions({ runningMode: targetRunningMode });
+        if (handLandmarker) await handLandmarker.setOptions({ runningMode: targetRunningMode });
+        if (faceLandmarker) await faceLandmarker.setOptions({ runningMode: targetRunningMode });
+        currentRunningMode = targetRunningMode;
+      }
+    }
+
+    async function createWithFallback(factory) {
+      try {
+        return await factory("GPU");
+      } catch {
+        return await factory("CPU");
+      }
+    }
+
+    const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+    function angle3(a, b, c) {
+      const bax = a.x - b.x, bay = a.y - b.y, baz = (a.z || 0) - (b.z || 0);
+      const bcx = c.x - b.x, bcy = c.y - b.y, bcz = (c.z || 0) - (b.z || 0);
+      const dot = bax * bcx + bay * bcy + baz * bcz;
+      const m1 = Math.hypot(bax, bay, baz) || 1e-6;
+      const m2 = Math.hypot(bcx, bcy, bcz) || 1e-6;
+      const cos = Math.max(-1, Math.min(1, dot / (m1 * m2)));
+      return (Math.acos(cos) * 180) / Math.PI;
+    }
+
+    function visAngle(visPts, pts, a, b, c) {
+      if ((visPts[a].visibility ?? 1) < 0.35 || (visPts[b].visibility ?? 1) < 0.35 || (visPts[c].visibility ?? 1) < 0.35) return null;
+      return angle3(pts[a], pts[b], pts[c]);
+    }
+
+    function analyzeBody(landmarks, worldLandmarks, nowMs, isStatic) {
+      if (!landmarks || landmarks.length < 33) return null;
+      const pts = worldLandmarks && worldLandmarks.length >= 33 ? worldLandmarks : landmarks;
+
+      const lElbow = visAngle(landmarks, pts, 11, 13, 15);
+      const rElbow = visAngle(landmarks, pts, 12, 14, 16);
+      const lShoulder = visAngle(landmarks, pts, 13, 11, 23);
+      const rShoulder = visAngle(landmarks, pts, 14, 12, 24);
+      const lHip = visAngle(landmarks, pts, 11, 23, 25);
+      const rHip = visAngle(landmarks, pts, 12, 24, 26);
+      const lKnee = visAngle(landmarks, pts, 23, 25, 27);
+      const rKnee = visAngle(landmarks, pts, 24, 26, 28);
+
+      const ls = landmarks[11], rs = landmarks[12], lh = landmarks[23], rh = landmarks[24];
+      const dx = (ls.x + rs.x) * 0.5 - (lh.x + rh.x) * 0.5;
+      const dy = Math.max(0.001, (lh.y + rh.y) * 0.5 - (ls.y + rs.y) * 0.5);
+      const spineTilt = (Math.atan2(dx, dy) * 180) / Math.PI;
+
+      const sSlope = Math.abs((Math.atan2(rs.y - ls.y, Math.max(0.01, Math.abs(rs.x - ls.x))) * 180) / Math.PI);
+      const hSlope = Math.abs((Math.atan2(rh.y - lh.y, Math.max(0.01, Math.abs(rh.x - lh.x))) * 180) / Math.PI);
+      const symmetry = Math.max(15, Math.min(100, Math.round(100 - (sSlope * 2.1 + hSlope * 2.1 + Math.abs(spineTilt) * 0.7))));
+
+      let motionState = "Statik tahlil";
+      if (!isStatic) {
+        const tracked = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+        if (prevTimeMs > 0 && nowMs > prevTimeMs && prevJoints) {
+          const dt = Math.max(0.01, Math.min(0.5, (nowMs - prevTimeMs) / 1000));
+          let disp = 0, cnt = 0;
+          for (const i of tracked) {
+            if ((landmarks[i].visibility ?? 1) > 0.45 && (prevJoints[i].visibility ?? 1) > 0.45) {
+              disp += Math.hypot(landmarks[i].x - prevJoints[i].x, landmarks[i].y - prevJoints[i].y);
+              cnt++;
+            }
+          }
+          const vel = cnt ? (disp / cnt) / dt : 0;
+          smoothedVel = smoothedVel * 0.65 + vel * 0.35;
+          const intensity = Math.min(1, smoothedVel / 0.85);
+          smoothedIntensity = smoothedIntensity * 0.6 + intensity * 0.4;
+
+          if (landmarks[16].y < landmarks[12].y && prevRWY !== null) {
+            const diff = landmarks[16].y - prevRWY;
+            const sign = diff > 0.012 ? 1 : diff < -0.012 ? -1 : 0;
+            if (sign !== 0 && sign !== lastWaveSign) {
+              waveCount = Math.min(10, waveCount + 1);
+              lastWaveSign = sign;
+            }
+          } else {
+            waveCount = Math.max(0, waveCount - 1);
+          }
+          prevRWY = landmarks[16].y;
+        }
+        prevTimeMs = nowMs;
+        prevJoints = landmarks.map(p => ({ ...p }));
+        motionState =
+          waveCount >= 3 && smoothedIntensity > 0.14 ? "Qo'l silkitish" :
+          smoothedIntensity < 0.07 ? "Sokin (Barqaror)" :
+          smoothedIntensity < 0.24 ? "Yengil harakat" :
+          smoothedIntensity < 0.55 ? "Faol harakat" : "Tezkor siljish";
+      }
+
+      const lw = landmarks[15], rw = landmarks[16], nose = landmarks[0];
+      const la = landmarks[27], ra = landmarks[28];
+      const lArmUp = (lw.visibility ?? 1) > 0.4 && lw.y < ls.y - 0.08;
+      const rArmUp = (rw.visibility ?? 1) > 0.4 && rw.y < rs.y - 0.08;
+      const lArmHigh = (lw.visibility ?? 1) > 0.4 && lw.y < nose.y;
+      const rArmHigh = (rw.visibility ?? 1) > 0.4 && rw.y < nose.y;
+      const knees = [lKnee, rKnee].filter(v => v !== null);
+      const avgKnee = knees.length ? knees.reduce((a, b) => a + b, 0) / knees.length : null;
+      const hips = [lHip, rHip].filter(v => v !== null);
+      const avgHip = hips.length ? hips.reduce((a, b) => a + b, 0) / hips.length : null;
+      const kneesVis = (la.visibility ?? 1) > 0.35 && (ra.visibility ?? 1) > 0.35;
+
+      let posture = "Erkin tik holat";
+      if (Math.abs(spineTilt) > 62) posture = "Gorizontal / Planka";
+      else if (lShoulder >= 68 && lShoulder <= 118 && rShoulder >= 68 && rShoulder <= 118 && lElbow > 140 && rElbow > 140) posture = "T-shakl (T-Pose)";
+      else if (lArmHigh && rArmHigh) posture = "Qo'llar yuqorida (Y-shakl)";
+      else if (kneesVis && avgKnee !== null && avgKnee < 118 && (avgHip ?? 180) < 125) posture = "Cho'nqayish (Squat)";
+      else if (kneesVis && avgKnee !== null && avgKnee <= 135 && (avgHip ?? 180) <= 130) posture = "O'tirgan holat";
+      else if (kneesVis && Math.abs(la.y - ra.y) > 0.14) posture = "Bir oyoqda muvozanat";
+      else if (spineTilt > 16) posture = "Chapga egilish";
+      else if (spineTilt < -16) posture = "O'ngga egilish";
+      else if (lArmUp && !rArmUp) posture = "Chap qo'l ko'tarilgan";
+      else if (rArmUp && !lArmUp) posture = "O'ng qo'l ko'tarilgan";
+      else if (lArmUp && rArmUp) posture = "Ikki qo'l ko'tarilgan";
+      else if (symmetry >= 85) posture = "Tik va muvozanatli";
+
+      return {
+        posture, symmetry, spineTilt, motionState,
+        intensity: isStatic ? 0 : smoothedIntensity,
+        lElbow, rElbow, lKnee, rKnee
+      };
+    }
+
+    function analyzeHand(landmarks, worldLandmarks, rawHandedness) {
+      const pts = worldLandmarks && worldLandmarks.length >= 21 ? worldLandmarks : landmarks;
+      const wrist = pts[0];
+      const palmScale = Math.max(0.01, dist3(wrist, pts[9]));
+
+      const thumbAng = angle3(pts[2], pts[3], pts[4]);
+      const thumbExt = thumbAng > 142 && (dist3(pts[4], pts[17]) / palmScale) > 0.92 && (dist3(pts[4], pts[5]) / palmScale) > 0.55;
+
+      const specs = [
+        ["Ko'rsatkich", [5, 6, 7, 8], 145],
+        ["O'rta", [9, 10, 11, 12], 145],
+        ["Nomsiz", [13, 14, 15, 16], 145],
+        ["Jimjiloq", [17, 18, 19, 20], 142]
+      ];
+      const fingers = [{ name: "Bosh", ext: thumbExt, angle: thumbAng }];
+      for (const [name, idx, thr] of specs) {
+        const avg = (angle3(pts[idx[0]], pts[idx[1]], pts[idx[2]]) + angle3(pts[idx[1]], pts[idx[2]], pts[idx[3]])) * 0.5;
+        const ext = avg > thr && dist3(wrist, pts[idx[3]]) > dist3(wrist, pts[idx[1]]) * 1.12;
+        fingers.push({ name, ext, angle: avg });
+      }
+
+      const [t, i, m, r, p] = fingers.map(f => f.ext);
+      const count = fingers.filter(f => f.ext).length;
+      const pinch = dist3(pts[4], pts[8]) / palmScale;
+
+      const v1x = landmarks[5].x - landmarks[0].x, v1y = landmarks[5].y - landmarks[0].y;
+      const v2x = landmarks[17].x - landmarks[0].x, v2y = landmarks[17].y - landmarks[0].y;
+      const cross = v1x * v2y - v1y * v2x;
+      const area = Math.abs(cross) / ((Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y)) || 0.001);
+      const palmDir = area < 0.22 ? "Yon tomon" : ((rawHandedness === "Right" && cross > 0) || (rawHandedness === "Left" && cross < 0)) ? "Kaft oldinga" : "Kaft orqaga";
+
+      let gesture = `Kaft (${count}/5)`;
+      if (pinch < 0.34 && m && r && p) gesture = "OK belgisi (Halqa)";
+      else if (pinch < 0.28 && !m && !r && !p) gesture = "Chimchilash (Pinch)";
+      else if (count === 5) gesture = "Ochiq kaft (5 barmoq)";
+      else if (count === 0) gesture = "Musht (Yopiq kaft)";
+      else if (t && !i && !m && !r && !p) gesture = landmarks[4].y < landmarks[2].y ? "Bosh barmoq yuqoriga" : "Bosh barmoq pastga";
+      else if (!t && i && !m && !r && !p) gesture = "Ko'rsatish (1 barmoq)";
+      else if (i && m && !r && !p) gesture = "G'alaba / V-belgi";
+      else if (t && !i && !m && !r && p) gesture = "Shaka / Qo'ng'iroq";
+      else if (!t && i && !m && !r && p) gesture = "Rok / Shox belgisi";
+      else if (i && m && r && !p) gesture = "Uch barmoq";
+      else if (!t && i && m && r && p) gesture = "To'rt barmoq";
+
+      return { gesture, count, fingers, palmDir };
+    }
+
+    function analyzeFace(fPts) {
+      if (!fPts || fPts.length < 468) return null;
+      const nose = fPts[1], le = fPts[33], re = fPts[263], ul = fPts[13], ll = fPts[14], lm = fPts[61], rm = fPts[291], fh = fPts[10], ch = fPts[152];
+      const eyeMidX = (le.x + re.x) * 0.5, eyeMidY = (le.y + re.y) * 0.5;
+      const eyeDist = Math.max(0.01, Math.hypot(re.x - le.x, re.y - le.y));
+      const faceH = Math.max(0.01, Math.hypot(ch.x - fh.x, ch.y - fh.y));
+      const roll = (Math.atan2(re.y - le.y, re.x - le.x) * 180) / Math.PI;
+      const yaw = ((nose.x - eyeMidX) / eyeDist) * 75;
+      const pitch = (((nose.y - eyeMidY) / faceH) - 0.22) * 90;
+      const mouthOpen = Math.hypot(ll.x - ul.x, ll.y - ul.y) / faceH;
+      const mouthW = Math.hypot(rm.x - lm.x, rm.y - lm.y) / eyeDist;
+      const expr = mouthOpen > 0.085 ? "Og'iz ochiq" : mouthW > 0.72 ? "Tabassum" : "Neytral";
+      return { yaw, pitch, roll, expr };
+    }
+
+    const POSE_LINKS = [
+      [11,12,"#ffffff"], [11,23,"#10b981"], [12,24,"#00e5ff"], [23,24,"#ffffff"],
+      [11,13,"#10b981"], [13,15,"#10b981"], [15,17,"#10b981"], [15,19,"#10b981"], [15,21,"#10b981"],
+      [12,14,"#00e5ff"], [14,16,"#00e5ff"], [16,18,"#00e5ff"], [16,20,"#00e5ff"], [16,22,"#00e5ff"],
+      [23,25,"#10b981"], [25,27,"#10b981"], [27,29,"#10b981"], [27,31,"#10b981"], [29,31,"#10b981"],
+      [24,26,"#00e5ff"], [26,28,"#00e5ff"], [28,30,"#00e5ff"], [28,32,"#00e5ff"], [30,32,"#00e5ff"],
+      [0,1,"#cbd5e1"], [1,2,"#cbd5e1"], [2,3,"#cbd5e1"], [3,7,"#cbd5e1"],
+      [0,4,"#cbd5e1"], [4,5,"#cbd5e1"], [5,6,"#cbd5e1"], [6,8,"#cbd5e1"], [9,10,"#cbd5e1"]
+    ];
+    const PALM_BASE = [[0,1],[0,5],[0,9],[0,13],[0,17],[5,9],[9,13],[13,17]];
+    const FINGER_CHAINS = [
+      [[1,2,3,4], "#f59e0b"],
+      [[5,6,7,8], "#00e5ff"],
+      [[9,10,11,12], "#10b981"],
+      [[13,14,15,16], "#818cf8"],
+      [[17,18,19,20], "#fb7185"]
+    ];
+
+    function drawConnections(pts, connections, mapPt, color, lineWidth) {
+      if (!connections || !pts) return;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      for (const c of connections) {
+        const a = pts[c.start];
+        const b = pts[c.end];
+        if (!a || !b) continue;
+        const pa = mapPt(a);
+        const pb = mapPt(b);
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
+      }
+      ctx.stroke();
+    }
+
+    function drawOverlay(srcW, srcH, mirrored, pose, hands, face, bodyStats) {
+      const rect = canvasEl.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+        canvasEl.width = targetW;
+        canvasEl.height = targetH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      if (!srcW || !srcH) return;
+
+      const scale = Math.min(rect.width / srcW, rect.height / srcH);
+      const offX = (rect.width - srcW * scale) * 0.5;
+      const offY = (rect.height - srcH * scale) * 0.5;
+      const mapPt = (p) => ({
+        x: (mirrored ? 1 - p.x : p.x) * srcW * scale + offX,
+        y: p.y * srcH * scale + offY
+      });
+
+      // Motion trails
+      for (const [trail, col] of [[leftTrail, "#10b981"], [rightTrail, "#00e5ff"]]) {
+        for (let i = 1; i < trail.length; i++) {
+          const p1 = { x: trail[i-1].x * srcW * scale + offX, y: trail[i-1].y * srcH * scale + offY };
+          const p2 = { x: trail[i].x * srcW * scale + offX, y: trail[i].y * srcH * scale + offY };
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = (i / trail.length) * 0.7;
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      // Full 478 Face Mesh Tessellation + Contours + Irises
+      if (face && face.length >= 468) {
+        if (showFaceTesselation) {
+          drawConnections(face, FaceLandmarker.FACE_LANDMARKS_TESSELATION, mapPt, "rgba(129, 140, 248, 0.28)", 0.8);
+        }
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_FACE_OVAL, mapPt, "rgba(129, 140, 248, 0.85)", 1.6);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_LIPS, mapPt, "rgba(251, 113, 133, 0.85)", 1.5);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_LEFT_EYE, mapPt, "rgba(0, 229, 255, 0.85)", 1.4);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYE, mapPt, "rgba(0, 229, 255, 0.85)", 1.4);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_LEFT_EYEBROW, mapPt, "rgba(16, 185, 129, 0.85)", 1.4);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYEBROW, mapPt, "rgba(16, 185, 129, 0.85)", 1.4);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_LEFT_IRIS, mapPt, "#00e5ff", 1.8);
+        drawConnections(face, FaceLandmarker.FACE_LANDMARKS_RIGHT_IRIS, mapPt, "#00e5ff", 1.8);
+
+        for (let i = 0; i < face.length; i++) {
+          const pt = mapPt(face[i]);
+          const isIris = i >= 468;
+          ctx.fillStyle = isIris ? "#00e5ff" : "rgba(199, 210, 254, 0.78)";
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, isIris ? 2.1 : 1.15, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+
+      // Full Body (33 pts)
+      if (pose && pose.length >= 33) {
+        ctx.lineCap = "round";
+        for (const [a, b, col] of POSE_LINKS) {
+          if ((pose[a].visibility ?? 1) < 0.35 || (pose[b].visibility ?? 1) < 0.35) continue;
+          const pa = mapPt(pose[a]), pb = mapPt(pose[b]);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 3.2;
+          ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+        }
+        for (let i = 0; i < pose.length; i++) {
+          if ((pose[i].visibility ?? 1) < 0.35) continue;
+          const pt = mapPt(pose[i]);
+          ctx.fillStyle = i === 0 ? "#ffffff" : (i % 2 === 1 ? "#10b981" : "#00e5ff");
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2); ctx.fill();
+        }
+        if (showAngles && bodyStats) {
+          drawAngleTag(mapPt(pose[13]), bodyStats.lElbow, "#10b981");
+          drawAngleTag(mapPt(pose[14]), bodyStats.rElbow, "#00e5ff");
+          drawAngleTag(mapPt(pose[25]), bodyStats.lKnee, "#10b981");
+          drawAngleTag(mapPt(pose[26]), bodyStats.rKnee, "#00e5ff");
+        }
+      }
+
+      // Hands (21 pts x 2)
+      for (const h of hands) {
+        ctx.strokeStyle = "rgba(255,255,255,0.8)";
+        ctx.lineWidth = 2.4;
+        for (const [s, e] of PALM_BASE) {
+          const pa = mapPt(h[s]), pb = mapPt(h[e]);
+          ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+        }
+        for (const [chain, col] of FINGER_CHAINS) {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 3;
+          for (let k = 0; k < chain.length - 1; k++) {
+            const pa = mapPt(h[chain[k]]), pb = mapPt(h[chain[k + 1]]);
+            ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+          }
+        }
+        for (let i = 0; i < h.length; i++) {
+          const pt = mapPt(h[i]);
+          const tip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
+          ctx.fillStyle = i === 0 ? "#fff" : i <= 4 ? "#f59e0b" : i <= 8 ? "#00e5ff" : i <= 12 ? "#10b981" : i <= 16 ? "#818cf8" : "#fb7185";
+          ctx.beginPath(); ctx.arc(pt.x, pt.y, tip ? 4.5 : 3.2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+
+    function drawAngleTag(pos, angle, color) {
+      if (angle === null || angle === undefined) return;
+      const txt = `${Math.round(angle)}°`;
+      ctx.font = "bold 12px monospace";
+      const w = ctx.measureText(txt).width + 10;
+      ctx.fillStyle = "rgba(9, 13, 22, 0.85)";
+      ctx.fillRect(pos.x + 8, pos.y - 18, w, 18);
+      ctx.fillStyle = color;
+      ctx.fillText(txt, pos.x + 13, pos.y - 5);
+    }
+
+    function updateHud(poseCount, handPtsCount, faceCount, latencyMs, bodyStats, handInfos, faceStats) {
+      const totalPts = poseCount + handPtsCount + faceCount;
+      const maxPts = MODES[currentModeKey].max;
+      statsPill.textContent = `${totalPts} / ${maxPts} nuqta • ${currentFps} FPS • ${latencyMs}ms`;
+      statusDot.classList.toggle("active", totalPts > 0);
+
+      document.getElementById("chipBody").textContent = `Tana: ${poseCount}/33`;
+      document.getElementById("chipHands").textContent = `Kaft: ${handPtsCount}/42`;
+      document.getElementById("chipFace").textContent = `Yuz: ${faceCount}/478`;
+
+      if (bodyStats) {
+        document.getElementById("bodyConfBadge").textContent = "Faol (33 pt)";
+        document.getElementById("postureTitle").textContent = bodyStats.posture;
+        document.getElementById("symmetryVal").textContent = `${bodyStats.symmetry}%`;
+        document.getElementById("spineVal").textContent = `${Math.round(bodyStats.spineTilt)}°`;
+        document.getElementById("motionStateVal").textContent = bodyStats.motionState;
+        document.getElementById("motionBar").style.width = `${Math.round(bodyStats.intensity * 100)}%`;
+        document.getElementById("lElbowVal").textContent = bodyStats.lElbow ? `${Math.round(bodyStats.lElbow)}°` : "—";
+        document.getElementById("rElbowVal").textContent = bodyStats.rElbow ? `${Math.round(bodyStats.rElbow)}°` : "—";
+        const lk = bodyStats.lKnee ? `${Math.round(bodyStats.lKnee)}°` : "—";
+        const rk = bodyStats.rKnee ? `${Math.round(bodyStats.rKnee)}°` : "—";
+        document.getElementById("kneeVal").textContent = `${lk}/${rk}`;
+      } else {
+        document.getElementById("bodyConfBadge").textContent = MODES[currentModeKey].pose ? "Aniqlanmadi" : "O'chirilgan";
+        document.getElementById("postureTitle").textContent = "—";
+      }
+
+      document.getElementById("handsBadge").textContent = `${handInfos.length} kaft (${handPtsCount} pt)`;
+      const hc = document.getElementById("handsContainer");
+      if (handInfos.length === 0) {
+        hc.innerHTML = `<div style="color: var(--muted); font-size: 13px;">Kaftni kameraga ko'rsating...</div>`;
+      } else {
+        hc.innerHTML = handInfos.map(h => `
+          <div style="background: var(--elevated); padding: 10px; border-radius: 12px;">
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+              <strong style="color:${h.side === 'Chap' ? 'var(--mint)' : 'var(--cyan)'}">${h.side} kaft (21 pt)</strong>
+              <span style="font-family:monospace;font-size:12px;">${h.shape.count}/5 • ${h.shape.palmDir}</span>
+            </div>
+            <div style="font-weight:700;font-size:15px;margin-bottom:6px;">${h.shape.gesture}</div>
+            <div class="fingers-row">
+              ${h.shape.fingers.map(f => `<span class="finger-pill ${f.ext ? 'on' : ''}">${f.name} ${Math.round(f.angle)}°</span>`).join("")}
+            </div>
+          </div>
+        `).join("");
+      }
+
+      if (faceStats) {
+        document.getElementById("faceBadge").textContent = `${faceCount} pt`;
+        document.getElementById("expressionTitle").textContent = faceStats.expr;
+        document.getElementById("yawVal").textContent = `${Math.round(faceStats.yaw)}°`;
+        document.getElementById("pitchVal").textContent = `${Math.round(faceStats.pitch)}°`;
+        document.getElementById("rollVal").textContent = `${Math.round(faceStats.roll)}°`;
+      } else {
+        document.getElementById("faceBadge").textContent = MODES[currentModeKey].face ? "Aniqlanmadi" : "O'chirilgan";
+        document.getElementById("expressionTitle").textContent = "—";
+      }
+    }
+
+    function processSource(el, srcW, srcH, mirrored, isStatic, nowMs) {
+      const t0 = performance.now();
+      const cfg = MODES[currentModeKey];
+
+      let posePts = null, poseWorld = null;
+      if (cfg.pose && poseLandmarker) {
+        const res = isStatic ? poseLandmarker.detect(el) : poseLandmarker.detectForVideo(el, nowMs);
+        posePts = res.landmarks?.[0] || null;
+        poseWorld = res.worldLandmarks?.[0] || null;
+      }
+
+      let handPtsList = [], handInfos = [];
+      if (cfg.hands && handLandmarker) {
+        const res = isStatic ? handLandmarker.detect(el) : handLandmarker.detectForVideo(el, nowMs);
+        handPtsList = res.landmarks || [];
+        const worlds = res.worldLandmarks || [];
+        const handedness = res.handedness || [];
+        handPtsList.forEach((pts, idx) => {
+          const raw = handedness[idx]?.[0]?.categoryName || "Right";
+          const displaySide = mirrored ? (raw === "Left" ? "O'ng" : "Chap") : (raw === "Left" ? "Chap" : "O'ng");
+          handInfos.push({ side: displaySide, shape: analyzeHand(pts, worlds[idx], raw) });
+        });
+      }
+
+      let facePts = null;
+      if (cfg.face && faceLandmarker) {
+        const res = isStatic ? faceLandmarker.detect(el) : faceLandmarker.detectForVideo(el, nowMs);
+        facePts = res.faceLandmarks?.[0] || null;
+      }
+
+      if (!isStatic && posePts) {
+        if ((posePts[15].visibility ?? 1) > 0.45) {
+          leftTrail.push({ x: mirrored ? 1 - posePts[15].x : posePts[15].x, y: posePts[15].y });
+          if (leftTrail.length > 16) leftTrail.shift();
+        }
+        if ((posePts[16].visibility ?? 1) > 0.45) {
+          rightTrail.push({ x: mirrored ? 1 - posePts[16].x : posePts[16].x, y: posePts[16].y });
+          if (rightTrail.length > 16) rightTrail.shift();
+        }
+      } else if (isStatic) {
+        leftTrail = []; rightTrail = [];
+      }
+
+      const bodyStats = analyzeBody(posePts, poseWorld, nowMs, isStatic);
+      const faceStats = analyzeFace(facePts);
+      const poseCount = posePts ? posePts.length : 0;
+      const handPtsCount = handPtsList.reduce((s, h) => s + h.length, 0);
+      const faceCount = facePts ? facePts.length : 0;
+      const latency = Math.max(1, Math.round(performance.now() - t0));
+
+      drawOverlay(srcW, srcH, mirrored, posePts, handPtsList, facePts, bodyStats);
+      updateHud(poseCount, handPtsCount, faceCount, latency, bodyStats, handInfos, faceStats);
+    }
+
+    function videoLoop() {
+      if (!isLiveRunning) return;
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        fpsCounter++;
+        const now = performance.now();
+        if (now - fpsWindowStart >= 700) {
+          currentFps = Math.round((fpsCounter * 1000) / (now - fpsWindowStart));
+          fpsCounter = 0;
+          fpsWindowStart = now;
+        }
+        processSource(videoEl, videoEl.videoWidth, videoEl.videoHeight, facingMode === "user", false, now);
+      }
+      requestAnimationFrame(videoLoop);
+    }
+
+    async function startCamera() {
+      clearError();
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("Brauzer kameraga ruxsat bermadi (HTTPS yoki localhost kerak). 'Rasm yuklash' tugmasidan foydalaning.");
+        }
+        await ensureModels("VIDEO");
+        if (stream) stream.getTracks().forEach(t => t.stop());
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        videoEl.srcObject = stream;
+        videoEl.classList.toggle("mirrored", facingMode === "user");
+        videoEl.style.display = "block";
+        photoEl.style.display = "none";
+        placeholderEl.style.display = "none";
+        await videoEl.play();
+
+        isLiveRunning = true;
+        btnFlipCam.disabled = false;
+        btnStartCam.textContent = "Kamerani to'xtatish";
+        leftTrail = []; rightTrail = [];
+        requestAnimationFrame(videoLoop);
+      } catch (e) {
+        showError(e.message || "Kamera ochilmadi.");
+      }
+    }
+
+    function stopCamera() {
+      isLiveRunning = false;
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      videoEl.style.display = "none";
+      btnStartCam.textContent = "Kamerani yoqish";
+      btnFlipCam.disabled = true;
+    }
+
+    btnStartCam.addEventListener("click", () => {
+      if (isLiveRunning) stopCamera();
+      else startCamera();
+    });
+
+    btnFlipCam.addEventListener("click", async () => {
+      facingMode = facingMode === "user" ? "environment" : "user";
+      btnFlipCam.textContent = facingMode === "user" ? "Kamera: Old" : "Kamera: Orqa";
+      if (isLiveRunning) await startCamera();
+    });
+
+    btnAngles.addEventListener("click", () => {
+      showAngles = !showAngles;
+      btnAngles.textContent = showAngles ? "Burchak: Yoq" : "Burchak: O'ch";
+      btnAngles.classList.toggle("active-chip", showAngles);
+    });
+
+    btnMesh.addEventListener("click", () => {
+      showFaceTesselation = !showFaceTesselation;
+      btnMesh.textContent = showFaceTesselation ? "Yuz to'ri: Yoq" : "Yuz to'ri: O'ch";
+      btnMesh.classList.toggle("active-chip", showFaceTesselation);
+    });
+
+    document.querySelectorAll(".mode-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        document.querySelectorAll(".mode-btn").forEach(b => b.classList.remove("active-chip"));
+        btn.classList.add("active-chip");
+        currentModeKey = btn.dataset.mode;
+        leftTrail = []; rightTrail = [];
+        await ensureModels(isLiveRunning ? "VIDEO" : "IMAGE");
+        if (!isLiveRunning && photoEl.style.display === "block" && photoEl.complete) {
+          processSource(photoEl, photoEl.naturalWidth, photoEl.naturalHeight, false, true, performance.now());
+        }
+      });
+    });
+
+    fileInput.addEventListener("change", async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      clearError();
+      stopCamera();
+      try {
+        await ensureModels("IMAGE");
+        const url = URL.createObjectURL(file);
+        photoEl.onload = () => {
+          placeholderEl.style.display = "none";
+          photoEl.style.display = "block";
+          processSource(photoEl, photoEl.naturalWidth, photoEl.naturalHeight, false, true, performance.now());
+          URL.revokeObjectURL(url);
+        };
+        photoEl.src = url;
+      } catch (e) {
+        showError(e.message || "Rasmni tahlil qilib bo'lmadi.");
+      }
+    });
+  </script>
+</body>
+</html>

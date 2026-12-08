@@ -1,0 +1,6 @@
+{
+  "name": "MotionScan",
+  "description": "Full-body, 21-point dual-hand palm, and facial landmark motion and posture shape analyzer for Android.",
+  "requestFramePermissions": ["CAMERA"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

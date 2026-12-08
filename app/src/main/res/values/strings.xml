@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">MotionScan</string>
+    <string name="nav_live">Kamera</string>
+    <string name="nav_photo">Rasm tahlili</string>
+    <string name="nav_history">Tarix</string>
+    <string name="permission_title">Kamera ruxsati kerak</string>
+    <string name="permission_description">Butun tana (33 nuqta), kaft va barmoqlar (21×2 nuqta) hamda yuz chizgilarini (478 nuqta) real vaqtda aniqlash uchun kameraga ruxsat bering.</string>
+    <string name="permission_grant">Kamerani yoqish</string>
+    <string name="permission_open_settings">Sozlamalarni ochish</string>
+    <string name="mode_holistic">To\'liq (553)</string>
+    <string name="mode_body_hands">Tana + Kaft (75)</string>
+    <string name="mode_hands">Kaft (42)</string>
+    <string name="mode_body">Tana (33)</string>
+    <string name="pick_photo">Galereyadan rasm tanlash</string>
+    <string name="save_snapshot">Holatni saqlash</string>
+    <string name="snapshot_saved">Biometrik holat saqlandi</string>
+    <string name="empty_history_title">Hali saqlangan tahlillar yo\'q</string>
+    <string name="empty_history_desc">Kamera yoki Rasm tahlili bo\'limida holatni saqlang — barcha burchaklar, kaft shakllari va harakat tezligi shu yerda jamlanadi.</string>
+    <string name="clear_history">Tarixni tozalash</string>
+</resources>
