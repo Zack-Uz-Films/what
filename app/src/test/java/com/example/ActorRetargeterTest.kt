@@ -164,4 +164,53 @@ class ActorRetargeterTest {
             kotlin.math.abs(turnedMesh[vertIdx] - neutralMesh[vertIdx]) > 5f
         )
     }
+
+    @Test
+    fun `jawline contour head mask strips neck collar below chin and dark corner halo while keeping face opaque`() {
+        val w = 100
+        val h = 160
+        // Face oval centered at (0.5, 0.22), width=0.24, height=0.22 (forehead ~0.11, chin ~0.33)
+        val contour = (0 until 24).map { idx ->
+            val angle = (idx.toDouble() / 24.0) * Math.PI * 2.0
+            PuppetAnchorPoint(
+                x = (0.50 + kotlin.math.cos(angle) * 0.12).toFloat(),
+                y = (0.22 + kotlin.math.sin(angle) * 0.11).toFloat()
+            )
+        }
+        val target = makeTestTarget(hasFullBody = false).copy(faceOvalContour = contour)
+
+        val raw = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                raw[y * w + x] = if (y > 60) {
+                    // Bright green armor/collar below chin (v > 0.375)
+                    Color.GREEN
+                } else if (x < 25 || x > 75 || y < 10) {
+                    // Dark blue cockpit background
+                    Color.rgb(12, 24, 68)
+                } else {
+                    // Skin tone on face
+                    Color.rgb(220, 180, 155)
+                }
+            }
+        }
+        val clipped = ActorRetargeter.buildJawlineClippedHeadPixels(
+            srcPixels = raw,
+            rawPixels = raw,
+            w = w,
+            h = h,
+            target = target
+        )
+
+        // Face center (50, 35 -> u=0.5, v=0.218) should stay 100% opaque
+        val faceCenterAlpha = Color.alpha(clipped[35 * w + 50])
+        assertTrue("Expected opaque face center, got alpha=$faceCenterAlpha", faceCenterAlpha > 240)
+
+        // Collar / green armor at (50, 72 -> v=0.45, well below chin=0.33) must be stripped
+        val collarAlpha = Color.alpha(clipped[72 * w + 50])
+        assertEquals("Expected zero alpha below chin so collars/armor never leak", 0, collarAlpha)
+
+        // Top-left blue background (10, 10) must be transparent
+        assertEquals(0, Color.alpha(clipped[10 * w + 10]))
+    }
 }

@@ -15,6 +15,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -258,55 +261,71 @@ fun LiveCameraScreen(
         visionEngine.resetMotion()
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
-            val cameraProvider = cameraProviderFuture.get()
-            val preview = Preview.Builder().build().apply {
-                surfaceProvider = previewView.surfaceProvider
-            }
+            previewView.post {
+                val cameraProvider = cameraProviderFuture.get()
+                val previewResolution = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .build()
+                val preview = Preview.Builder()
+                    .setResolutionSelector(previewResolution)
+                    .build()
+                    .apply {
+                        surfaceProvider = previewView.surfaceProvider
+                    }
 
-            val resolutionSelector = ResolutionSelector.Builder()
-                .setResolutionStrategy(
-                    ResolutionStrategy(
-                        Size(prefs.speedPreset.analysisWidth, prefs.speedPreset.analysisHeight),
-                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(prefs.speedPreset.analysisWidth, prefs.speedPreset.analysisHeight),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
                     )
-                )
-                .build()
+                    .build()
 
-            val imageAnalysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setResolutionSelector(resolutionSelector)
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                .build()
+                val imageAnalysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setResolutionSelector(resolutionSelector)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build()
 
-            imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                try {
-                    val result = visionEngine.analyzeCameraFrame(
-                        imageProxy = imageProxy,
-                        mode = currentMode,
-                        isFrontCamera = currentIsFront,
-                        preset = currentSpeedPreset,
-                        enableSegmentation = currentUseSegmentation
-                    )
-                    viewModel.onLiveFrameAnalyzed(result)
-                } finally {
-                    imageProxy.close()
+                imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                    try {
+                        val result = visionEngine.analyzeCameraFrame(
+                            imageProxy = imageProxy,
+                            mode = currentMode,
+                            isFrontCamera = currentIsFront,
+                            preset = currentSpeedPreset,
+                            enableSegmentation = currentUseSegmentation
+                        )
+                        viewModel.onLiveFrameAnalyzed(result)
+                    } finally {
+                        imageProxy.close()
+                    }
                 }
-            }
 
-            val selector = if (liveState.isFrontCamera) {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            } else {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            }
+                val selector = if (liveState.isFrontCamera) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
 
-            runCatching {
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    preview,
-                    imageAnalysis
-                )
+                runCatching {
+                    cameraProvider.unbindAll()
+                    val viewPort = previewView.viewPort
+                        ?: ViewPort.Builder(android.util.Rational(9, 16), previewView.display?.rotation ?: android.view.Surface.ROTATION_0)
+                            .build()
+                    val useCaseGroup = UseCaseGroup.Builder()
+                        .setViewPort(viewPort)
+                        .addUseCase(preview)
+                        .addUseCase(imageAnalysis)
+                        .build()
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        selector,
+                        useCaseGroup
+                    )
+                }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -390,10 +409,10 @@ fun LiveCameraScreen(
                                     )
                                 }
                                 if (snapshotPuppet != null) {
-                                    val pipW = cw * 0.36f
-                                    val pipH = ch * 0.28f
-                                    val pipLeft = cw - pipW - 20f
-                                    val pipTop = 24f
+                                    val pipW = cw * 0.24f
+                                    val pipH = ch * 0.19f
+                                    val pipLeft = cw - pipW - 18f
+                                    val pipTop = 28f
                                     canvas.save()
                                     canvas.translate(pipLeft, pipTop)
                                     canvas.clipRect(0f, 0f, pipW, pipH)
@@ -411,8 +430,8 @@ fun LiveCameraScreen(
                                         pipTop,
                                         pipLeft + pipW,
                                         pipTop + pipH,
-                                        16f,
-                                        16f,
+                                        14f,
+                                        14f,
                                         borderPaint
                                     )
                                 }
@@ -447,7 +466,7 @@ fun LiveCameraScreen(
             .background(ObsidianBg)
     ) {
         // 1. Primary Viewport: Camera Feed (or Virtual Background Cutout) or Full-Screen Warped Photo Puppet
-        if (fullPuppetActive && puppetTarget != null) {
+        if (puppetTarget != null && liveState.isPuppetFullScreen) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 puppetWarper.renderWarpedPuppet(
                     canvas = drawContext.canvas.nativeCanvas,
@@ -489,17 +508,18 @@ fun LiveCameraScreen(
             )
         }
 
-        // 2. Floating Split-Screen Puppet Window OR Camera PiP
+        // 2. Compact Floating Corner Puppet PiP OR Camera PiP
         if (puppetTarget != null) {
             val cardModifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 12.dp, bottom = 70.dp)
-                .size(width = 164.dp, height = 224.dp)
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 104.dp, end = 12.dp)
+                .size(width = 118.dp, height = 156.dp)
 
             if (!fullPuppetActive) {
                 Surface(
                     color = SlateSurface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = MaterialTheme.shapes.medium,
                     border = BorderStroke(1.5.dp, ElectricCyan),
                     tonalElevation = 8.dp,
                     modifier = cardModifier.testTag("live_puppet_split_card")
@@ -518,7 +538,7 @@ fun LiveCameraScreen(
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(4.dp),
+                                .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             MiniOverlayIconButton(
@@ -535,17 +555,17 @@ fun LiveCameraScreen(
                             )
                         }
                         Surface(
-                            color = ObsidianBg.copy(alpha = 0.78f),
+                            color = ObsidianBg.copy(alpha = 0.80f),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 6.dp)
+                                .align(Alignment.BottomStart)
+                                .padding(start = 6.dp, bottom = 6.dp)
                         ) {
                             Text(
-                                text = "JONLI RASM",
+                                text = "LIVE",
                                 style = MonoTelemetryStyle,
-                                color = ElectricCyan,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                color = EmeraldMint,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -556,9 +576,10 @@ fun LiveCameraScreen(
                     shape = MaterialTheme.shapes.medium,
                     border = BorderStroke(1.5.dp, EmeraldMint),
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 12.dp, bottom = 70.dp)
-                        .size(width = 112.dp, height = 152.dp)
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = 104.dp, end = 12.dp)
+                        .size(width = 100.dp, height = 136.dp)
                         .testTag("puppet_camera_pip")
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {

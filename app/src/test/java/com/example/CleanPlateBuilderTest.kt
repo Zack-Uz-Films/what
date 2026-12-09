@@ -89,4 +89,34 @@ class CleanPlateBuilderTest {
         bmp.recycle()
         out.recycle()
     }
+
+    @Test
+    fun `four-way inpaintHoles smoothly blends surrounding gradient across static center hole`() {
+        val w = 32
+        val h = 32
+        val pixels = IntArray(w * h)
+        val filled = BooleanArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val inHole = x in 10..21 && y in 8..23
+                if (!inHole) {
+                    filled[idx] = true
+                    // Subtle vertical gradient (top darker teal, bottom brighter cyan)
+                    pixels[idx] = Color.rgb(20, 120 + y * 3, 180)
+                } else {
+                    filled[idx] = false
+                    pixels[idx] = Color.RED // uninitialized hole marker
+                }
+            }
+        }
+
+        CleanPlateBuilder.inpaintHoles(pixels, filled, w, h)
+
+        val centerIdx = 16 * w + 16
+        val centerPx = pixels[centerIdx]
+        assertTrue("Hole red marker must be replaced (red=${Color.red(centerPx)})", Color.red(centerPx) < 40)
+        assertTrue("Vertical green gradient must interpolate cleanly (green=${Color.green(centerPx)})", Color.green(centerPx) in 145..195)
+        assertTrue("Blue channel must remain intact (blue=${Color.blue(centerPx)})", Color.blue(centerPx) > 160)
+    }
 }

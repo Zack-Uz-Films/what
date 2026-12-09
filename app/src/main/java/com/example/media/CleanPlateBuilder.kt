@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -162,7 +164,9 @@ object CleanPlateBuilder {
         val offsetY = (canvasHeight - drawH) * 0.5f
 
         val cxPx = offsetX + nose.x * drawW
-        val cyPx = offsetY + (nose.y - 0.02f) * drawH
+        val chinYNorm = drivingFrame.face?.landmarks?.getOrNull(152)?.y ?: (nose.y + 0.14f)
+        val faceNormH = ((chinYNorm - nose.y) * 2.1f).coerceIn(0.10f, 0.50f)
+        val cyPx = offsetY + (nose.y - faceNormH * 0.16f) * drawH
 
         val lCheek = drivingFrame.face?.landmarks?.getOrNull(234)
         val rCheek = drivingFrame.face?.landmarks?.getOrNull(454)
@@ -171,31 +175,46 @@ object CleanPlateBuilder {
         } else {
             0.22f
         }
-        val eraseRadius = (faceNormW * drawW * 0.85f).coerceIn(28f, min(canvasWidth, canvasHeight) * 0.45f)
+        val eraseRadius = (faceNormW * drawW * 0.84f).coerceIn(28f, min(canvasWidth, canvasHeight) * 0.44f)
+        val collarClipBottomPx = (offsetY + (chinYNorm - faceNormH * 0.02f) * drawH).coerceAtLeast(cyPx + eraseRadius * 0.45f)
 
         if (cleanPlate != null && !cleanPlate.isRecycled) {
-            // Paint crisp cleanPlate head patch when available
-            canvas.save()
-            val clipRect = RectF(
-                cxPx - eraseRadius,
-                cyPx - eraseRadius * 1.18f,
-                cxPx + eraseRadius,
-                cyPx + eraseRadius * 1.15f
-            )
-            val path = android.graphics.Path().apply {
-                addOval(clipRect, android.graphics.Path.Direction.CW)
-            }
-            canvas.clipPath(path)
+            // Paint crisp cleanPlate head patch with soft radial feather strictly above shirt collar
+            val patchLeft = cxPx - eraseRadius * 1.15f
+            val patchTop = cyPx - eraseRadius * 1.30f
+            val patchRight = cxPx + eraseRadius * 1.15f
+            val patchBottom = min(collarClipBottomPx, cyPx + eraseRadius * 1.05f)
+            val saveCount = canvas.saveLayer(patchLeft, patchTop, patchRight, patchBottom, null)
+            canvas.clipRect(patchLeft, patchTop, patchRight, collarClipBottomPx)
             drawCenterCropped(canvas, cleanPlate, canvasWidth, canvasHeight, paint)
-            canvas.restore()
+
+            val prevXfer = paint.xfermode
+            val prevShader = paint.shader
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            paint.shader = RadialGradient(
+                cxPx,
+                cyPx,
+                eraseRadius * 1.18f,
+                intArrayOf(
+                    Color.argb(255, 255, 255, 255),
+                    Color.argb(245, 255, 255, 255),
+                    Color.argb(0, 255, 255, 255)
+                ),
+                floatArrayOf(0f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(patchLeft, patchTop, patchRight, patchBottom, paint)
+            paint.xfermode = prevXfer
+            paint.shader = prevShader
+            canvas.restoreToCount(saveCount)
             return
         }
 
         val bgColor = sampleSurroundingSceneColor(
             drivingBitmap = drivingBitmap,
             centerXNorm = nose.x,
-            centerYNorm = nose.y,
-            offsetNormX = faceNormW * 1.35f
+            centerYNorm = (nose.y - 0.06f).coerceIn(0.04f, 0.96f),
+            offsetNormX = faceNormW * 1.18f
         )
         val prevColor = paint.color
         val prevStyle = paint.style
@@ -205,24 +224,25 @@ object CleanPlateBuilder {
         paint.shader = null
         paint.color = bgColor
         canvas.save()
+        canvas.clipRect(0f, 0f, canvasWidth, collarClipBottomPx)
         canvas.translate(cxPx, cyPx)
-        canvas.scale(1f, 1.18f)
+        canvas.scale(1f, 1.08f)
         canvas.translate(-cxPx, -cyPx)
-        canvas.drawCircle(cxPx, cyPx, eraseRadius * 0.62f, paint)
+        canvas.drawCircle(cxPx, cyPx, eraseRadius * 0.60f, paint)
 
         paint.shader = RadialGradient(
             cxPx,
             cyPx,
-            eraseRadius * 1.18f,
+            eraseRadius * 1.08f,
             intArrayOf(
-                Color.argb(245, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)),
-                Color.argb(200, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)),
+                Color.argb(240, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)),
+                Color.argb(185, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)),
                 Color.argb(0, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor))
             ),
-            floatArrayOf(0f, 0.60f, 1f),
+            floatArrayOf(0f, 0.56f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cxPx, cyPx, eraseRadius * 1.18f, paint)
+        canvas.drawCircle(cxPx, cyPx, eraseRadius * 1.08f, paint)
         canvas.restore()
 
         paint.shader = prevShader
@@ -287,71 +307,138 @@ object CleanPlateBuilder {
         val hasAnyBg = filled.any { it }
         if (!hasAnyHole || !hasAnyBg) return
 
-        val working = pixels.copyOf()
+        val total = w * h
+        val horizColor = IntArray(total)
+        val horizDist = IntArray(total) { Int.MAX_VALUE }
+        val vertColor = IntArray(total)
+        val vertDist = IntArray(total) { Int.MAX_VALUE }
 
-        // Horizontal left-right edge propagation
+        // 1. Horizontal bidirectional distance-weighted propagation
         for (y in 0 until h) {
             val row = y * w
-            var lastValidX = -1
+            var lastX = -1
             for (x in 0 until w) {
                 val idx = row + x
                 if (filled[idx]) {
-                    lastValidX = x
-                } else if (lastValidX >= 0) {
-                    working[idx] = pixels[row + lastValidX]
+                    lastX = x
+                    horizColor[idx] = pixels[idx]
+                    horizDist[idx] = 0
+                } else if (lastX >= 0) {
+                    horizColor[idx] = pixels[row + lastX]
+                    horizDist[idx] = x - lastX
                 }
             }
-            var nextValidX = -1
+            var nextX = -1
             for (x in w - 1 downTo 0) {
                 val idx = row + x
                 if (filled[idx]) {
-                    nextValidX = x
-                } else if (nextValidX >= 0) {
-                    val rightPx = pixels[row + nextValidX]
-                    if (lastValidX >= 0) {
-                        val dL = x - lastValidX
-                        val dR = nextValidX - x
-                        val ratio = dL.toFloat() / max(1, dL + dR).toFloat()
-                        working[idx] = lerpColor(working[idx], rightPx, ratio)
+                    nextX = x
+                } else if (nextX >= 0) {
+                    val dR = nextX - x
+                    val rightPx = pixels[row + nextX]
+                    if (horizDist[idx] == Int.MAX_VALUE) {
+                        horizColor[idx] = rightPx
+                        horizDist[idx] = dR
                     } else {
-                        working[idx] = rightPx
+                        val dL = horizDist[idx]
+                        val ratio = dL.toFloat() / max(1, dL + dR).toFloat()
+                        horizColor[idx] = lerpColor(horizColor[idx], rightPx, ratio)
+                        horizDist[idx] = min(dL, dR)
                     }
                 }
             }
         }
 
-        // Smooth filled hole region vertically so transitions match background gradients
-        val blurred = working.copyOf()
-        for (y in 1 until h - 1) {
-            val row = y * w
-            for (x in 1 until w - 1) {
-                val idx = row + x
-                if (!filled[idx]) {
-                    var r = 0
-                    var g = 0
-                    var b = 0
-                    var n = 0
-                    for (dy in -2..2) {
-                        val ny = (y + dy).coerceIn(0, h - 1)
-                        val nr = ny * w
-                        for (dx in -2..2) {
-                            val nx = (x + dx).coerceIn(0, w - 1)
-                            val c = working[nr + nx]
-                            r += Color.red(c)
-                            g += Color.green(c)
-                            b += Color.blue(c)
-                            n++
-                        }
+        // 2. Vertical bidirectional distance-weighted propagation
+        for (x in 0 until w) {
+            var lastY = -1
+            for (y in 0 until h) {
+                val idx = y * w + x
+                if (filled[idx]) {
+                    lastY = y
+                    vertColor[idx] = pixels[idx]
+                    vertDist[idx] = 0
+                } else if (lastY >= 0) {
+                    vertColor[idx] = pixels[lastY * w + x]
+                    vertDist[idx] = y - lastY
+                }
+            }
+            var nextY = -1
+            for (y in h - 1 downTo 0) {
+                val idx = y * w + x
+                if (filled[idx]) {
+                    nextY = y
+                } else if (nextY >= 0) {
+                    val dB = nextY - y
+                    val botPx = pixels[nextY * w + x]
+                    if (vertDist[idx] == Int.MAX_VALUE) {
+                        vertColor[idx] = botPx
+                        vertDist[idx] = dB
+                    } else {
+                        val dT = vertDist[idx]
+                        val ratio = dT.toFloat() / max(1, dT + dB).toFloat()
+                        vertColor[idx] = lerpColor(vertColor[idx], botPx, ratio)
+                        vertDist[idx] = min(dT, dB)
                     }
-                    blurred[idx] = Color.rgb(
-                        (r / n).coerceIn(0, 255),
-                        (g / n).coerceIn(0, 255),
-                        (b / n).coerceIn(0, 255)
-                    )
                 }
             }
         }
-        System.arraycopy(blurred, 0, pixels, 0, pixels.size)
+
+        // 3. Fuse horizontal + vertical inverse-distance estimates to avoid banding streaks
+        val working = pixels.copyOf()
+        for (i in 0 until total) {
+            if (!filled[i]) {
+                val hasH = horizDist[i] < Int.MAX_VALUE
+                val hasV = vertDist[i] < Int.MAX_VALUE
+                working[i] = when {
+                    hasH && hasV -> {
+                        val wH = 1f / horizDist[i].coerceAtLeast(1).toFloat()
+                        val wV = 1f / vertDist[i].coerceAtLeast(1).toFloat()
+                        val tV = wV / (wH + wV)
+                        lerpColor(horizColor[i], vertColor[i], tV)
+                    }
+                    hasH -> horizColor[i]
+                    hasV -> vertColor[i]
+                    else -> pixels[i]
+                }
+            }
+        }
+
+        // 4. Two-pass spatial smoothing inside holes for seamless gradients
+        repeat(2) {
+            val blurred = working.copyOf()
+            for (y in 1 until h - 1) {
+                val row = y * w
+                for (x in 1 until w - 1) {
+                    val idx = row + x
+                    if (!filled[idx]) {
+                        var r = 0
+                        var g = 0
+                        var b = 0
+                        var n = 0
+                        for (dy in -2..2) {
+                            val ny = (y + dy).coerceIn(0, h - 1)
+                            val nr = ny * w
+                            for (dx in -2..2) {
+                                val nx = (x + dx).coerceIn(0, w - 1)
+                                val c = working[nr + nx]
+                                r += Color.red(c)
+                                g += Color.green(c)
+                                b += Color.blue(c)
+                                n++
+                            }
+                        }
+                        blurred[idx] = Color.rgb(
+                            (r / n).coerceIn(0, 255),
+                            (g / n).coerceIn(0, 255),
+                            (b / n).coerceIn(0, 255)
+                        )
+                    }
+                }
+            }
+            System.arraycopy(blurred, 0, working, 0, total)
+        }
+        System.arraycopy(working, 0, pixels, 0, pixels.size)
     }
 
     private fun lerpColor(c1: Int, c2: Int, t: Float): Int {

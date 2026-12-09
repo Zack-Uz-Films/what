@@ -9,11 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import com.example.domain.model.HolisticFrameResult
@@ -95,9 +92,27 @@ private val FACE_OVAL_INDICES = intArrayOf(
     172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10
 )
 
+private val LEFT_EYEBROW_INDICES = intArrayOf(70, 63, 105, 66, 107, 55, 65, 52, 53, 46)
+private val RIGHT_EYEBROW_INDICES = intArrayOf(300, 293, 334, 296, 336, 285, 295, 282, 283, 276)
+private val NOSE_BRIDGE_INDICES = intArrayOf(168, 6, 197, 195, 5, 4, 1, 19, 94, 2)
+private val NOSE_WING_INDICES = intArrayOf(129, 209, 49, 48, 115, 220, 45, 4, 275, 440, 344, 278, 279, 429, 358)
+private val FACE_STRUCTURAL_LATTICE = intArrayOf(
+    // Vertical center & cheek structural ribs connecting forehead -> nose -> lips -> chin & zygomatic arches
+    10, 151, 151, 9, 9, 8, 8, 168,
+    2, 164, 164, 0, 17, 18, 18, 200, 200, 199, 199, 175, 175, 152,
+    234, 116, 116, 117, 117, 118, 118, 100, 100, 36, 36, 205, 205, 61,
+    454, 345, 345, 346, 346, 347, 347, 329, 329, 266, 266, 425, 425, 291,
+    136, 192, 192, 214, 214, 61, 365, 416, 416, 434, 434, 291
+)
+
 private val LIPS_OUTER_INDICES = intArrayOf(
     61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409,
     270, 269, 267, 0, 37, 39, 40, 185, 61
+)
+
+private val LIPS_INNER_INDICES = intArrayOf(
+    78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415,
+    310, 311, 312, 13, 82, 81, 80, 191, 78
 )
 
 private val LEFT_EYE_INDICES = intArrayOf(
@@ -133,6 +148,38 @@ fun SkeletonOverlayCanvas(
             style = Paint.Style.FILL
         }
     }
+    val facePtsPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = IrisMesh.copy(alpha = 0.72f).toArgb()
+            strokeWidth = 3.6f
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val irisPtsPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ElectricCyan.toArgb()
+            strokeWidth = 5.8f
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val latticePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = IrisMesh.copy(alpha = 0.34f).toArgb()
+            strokeWidth = 1.6f
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val contourPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+    }
+    val facePtsBuf = remember { FloatArray(478 * 2) }
+    val irisPtsBuf = remember { FloatArray(10 * 2) }
+    val latticeLinesBuf = remember { FloatArray(FACE_STRUCTURAL_LATTICE.size * 2) }
+    val loopBuf = remember { FloatArray(48 * 4) }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         if (result == null || result.imageWidth <= 0 || result.imageHeight <= 0) return@Canvas
@@ -146,20 +193,19 @@ fun SkeletonOverlayCanvas(
         val offsetX = (size.width - imgW * scale) * 0.5f
         val offsetY = (size.height - imgH * scale) * 0.5f
 
-        fun mapPoint(pt: Point3D): Offset {
-            val nx = if (result.isMirrored) 1f - pt.x else pt.x
-            return Offset(
-                x = nx * imgW * scale + offsetX,
-                y = pt.y * imgH * scale + offsetY
-            )
+        fun mapX(rawX: Float): Float {
+            val nx = if (result.isMirrored) 1f - rawX else rawX
+            return nx * imgW * scale + offsetX
         }
 
-        fun mapNormalized(nx: Float, ny: Float): Offset {
-            return Offset(
-                x = nx * imgW * scale + offsetX,
-                y = ny * imgH * scale + offsetY
-            )
-        }
+        fun mapY(rawY: Float): Float = rawY * imgH * scale + offsetY
+
+        fun mapPoint(pt: Point3D): Offset = Offset(mapX(pt.x), mapY(pt.y))
+
+        fun mapNormalized(nx: Float, ny: Float): Offset = Offset(
+            x = nx * imgW * scale + offsetX,
+            y = ny * imgH * scale + offsetY
+        )
 
         // 1. Motion trails
         if (showTrail) {
@@ -167,24 +213,47 @@ fun SkeletonOverlayCanvas(
             drawTrail(rightWristTrail, ElectricCyan, ::mapNormalized)
         }
 
-        // 2. Face 478-point contour & full mesh
+        // 2. Hardware-batched 478-point FaceMesh contours, lattice & iris landmarks
         val face = result.face
         if (showFaceMesh && face != null && face.landmarks.size >= 468) {
             val fPts = face.landmarks
-            drawIndexLoop(fPts, FACE_OVAL_INDICES, IrisMesh.copy(alpha = 0.7f), 2.2f, ::mapPoint)
-            drawIndexLoop(fPts, LIPS_OUTER_INDICES, CoralAlert.copy(alpha = 0.7f), 2.0f, ::mapPoint)
-            drawIndexLoop(fPts, LEFT_EYE_INDICES, ElectricCyan.copy(alpha = 0.8f), 2.0f, ::mapPoint)
-            drawIndexLoop(fPts, RIGHT_EYE_INDICES, ElectricCyan.copy(alpha = 0.8f), 2.0f, ::mapPoint)
+            val nc = drawContext.canvas.nativeCanvas
 
-            // Draw all 478 face landmarks including irises (468..477)
-            for (i in fPts.indices) {
-                val p = mapPoint(fPts[i])
-                val isIris = i >= 468
-                drawCircle(
-                    color = if (isIris) ElectricCyan else IrisMesh.copy(alpha = 0.65f),
-                    radius = if (isIris) 2.8f else 1.8f,
-                    center = p
-                )
+            // Structural 3D cheek/forehead/nose/chin lattice lines in 1 batch call
+            var li = 0
+            for (idx in FACE_STRUCTURAL_LATTICE) {
+                val p = fPts[idx]
+                latticeLinesBuf[li++] = mapX(p.x)
+                latticeLinesBuf[li++] = mapY(p.y)
+            }
+            nc.drawLines(latticeLinesBuf, 0, li, latticePaint)
+
+            drawNativeLoop(nc, fPts, FACE_OVAL_INDICES, IrisMesh.copy(alpha = 0.78f).toArgb(), 2.4f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, LEFT_EYEBROW_INDICES, AmberGold.copy(alpha = 0.78f).toArgb(), 2.1f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, RIGHT_EYEBROW_INDICES, AmberGold.copy(alpha = 0.78f).toArgb(), 2.1f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, NOSE_BRIDGE_INDICES, ElectricCyan.copy(alpha = 0.55f).toArgb(), 1.8f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, NOSE_WING_INDICES, ElectricCyan.copy(alpha = 0.55f).toArgb(), 1.8f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, LIPS_OUTER_INDICES, CoralAlert.copy(alpha = 0.82f).toArgb(), 2.2f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, LIPS_INNER_INDICES, CoralAlert.copy(alpha = 0.65f).toArgb(), 1.6f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, LEFT_EYE_INDICES, ElectricCyan.copy(alpha = 0.88f).toArgb(), 2.2f, contourPaint, loopBuf, ::mapX, ::mapY)
+            drawNativeLoop(nc, fPts, RIGHT_EYE_INDICES, ElectricCyan.copy(alpha = 0.88f).toArgb(), 2.2f, contourPaint, loopBuf, ::mapX, ::mapY)
+
+            val mainCount = min(fPts.size, 468)
+            for (i in 0 until mainCount) {
+                val p = fPts[i]
+                facePtsBuf[i * 2] = mapX(p.x)
+                facePtsBuf[i * 2 + 1] = mapY(p.y)
+            }
+            nc.drawPoints(facePtsBuf, 0, mainCount * 2, facePtsPaint)
+
+            if (fPts.size > 468) {
+                val irisCount = min(fPts.size - 468, 10)
+                for (k in 0 until irisCount) {
+                    val p = fPts[468 + k]
+                    irisPtsBuf[k * 2] = mapX(p.x)
+                    irisPtsBuf[k * 2 + 1] = mapY(p.y)
+                }
+                nc.drawPoints(irisPtsBuf, 0, irisCount * 2, irisPtsPaint)
             }
         }
 
@@ -194,7 +263,7 @@ fun SkeletonOverlayCanvas(
             for (conn in POSE_CONNECTIONS) {
                 val a = pose[conn.start]
                 val b = pose[conn.end]
-                if (a.visibility < 0.35f || b.visibility < 0.35f) continue
+                if (a.visibility < 0.25f || b.visibility < 0.25f) continue
                 val color = when (conn.side) {
                     Side.LEFT -> EmeraldMint
                     Side.RIGHT -> ElectricCyan
@@ -202,7 +271,6 @@ fun SkeletonOverlayCanvas(
                 }
                 val pa = mapPoint(a)
                 val pb = mapPoint(b)
-                // Glow pass
                 drawLine(
                     color = color.copy(alpha = 0.25f),
                     start = pa,
@@ -210,7 +278,6 @@ fun SkeletonOverlayCanvas(
                     strokeWidth = 14f,
                     cap = StrokeCap.Round
                 )
-                // Core bone
                 drawLine(
                     color = color,
                     start = pa,
@@ -220,10 +287,9 @@ fun SkeletonOverlayCanvas(
                 )
             }
 
-            // Draw all 33 body joint nodes
             for (i in pose.indices) {
                 val pt = pose[i]
-                if (pt.visibility < 0.35f) continue
+                if (pt.visibility < 0.25f) continue
                 val pos = mapPoint(pt)
                 val nodeColor = when {
                     i % 2 == 1 -> EmeraldMint
@@ -234,7 +300,6 @@ fun SkeletonOverlayCanvas(
                 drawCircle(color = nodeColor, radius = 5.5f, center = pos)
             }
 
-            // Live Angle Badges on Elbows & Knees
             val posture = result.bodyPosture
             if (showAngles && posture != null) {
                 drawAngleBadge(pose[13], posture.leftElbowAngle, EmeraldMint, ::mapPoint, labelPaint, labelBgPaint)
@@ -249,7 +314,6 @@ fun SkeletonOverlayCanvas(
             val hPts = hand.landmarks
             if (hPts.size < 21) continue
 
-            // Palm base polygon
             for ((s, e) in HAND_PALM_CONNECTIONS) {
                 drawLine(
                     color = Color.White.copy(alpha = 0.72f),
@@ -260,7 +324,6 @@ fun SkeletonOverlayCanvas(
                 )
             }
 
-            // Individual color-coded finger chains
             for ((chain, fingerColor) in FINGER_CHAINS) {
                 for (k in 0 until chain.size - 1) {
                     val pa = mapPoint(hPts[chain[k]])
@@ -282,7 +345,6 @@ fun SkeletonOverlayCanvas(
                 }
             }
 
-            // All 21 high-precision hand landmarks
             for (i in hPts.indices) {
                 val pos = mapPoint(hPts[i])
                 val isTip = i == 4 || i == 8 || i == 12 || i == 16 || i == 20
@@ -329,26 +391,31 @@ private fun DrawScope.drawTrail(
     }
 }
 
-private fun DrawScope.drawIndexLoop(
+private inline fun drawNativeLoop(
+    canvas: android.graphics.Canvas,
     pts: List<Point3D>,
     indices: IntArray,
-    color: Color,
+    colorArgb: Int,
     strokeWidth: Float,
-    mapper: (Point3D) -> Offset
+    paint: Paint,
+    buf: FloatArray,
+    mapX: (Float) -> Float,
+    mapY: (Float) -> Float
 ) {
-    if (indices.isEmpty()) return
-    val path = Path()
-    val first = mapper(pts[indices[0]])
-    path.moveTo(first.x, first.y)
-    for (i in 1 until indices.size) {
-        val p = mapper(pts[indices[i]])
-        path.lineTo(p.x, p.y)
+    if (indices.size < 2) return
+    paint.color = colorArgb
+    paint.strokeWidth = strokeWidth
+    var pos = 0
+    val limit = min(indices.size - 1, buf.size / 4)
+    for (i in 0 until limit) {
+        val a = pts[indices[i]]
+        val b = pts[indices[i + 1]]
+        buf[pos++] = mapX(a.x)
+        buf[pos++] = mapY(a.y)
+        buf[pos++] = mapX(b.x)
+        buf[pos++] = mapY(b.y)
     }
-    drawPath(
-        path = path,
-        color = color,
-        style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    )
+    canvas.drawLines(buf, 0, pos, paint)
 }
 
 private fun DrawScope.drawAngleBadge(

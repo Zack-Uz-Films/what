@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import com.example.domain.model.FaceAnalysisResult
 import com.example.domain.model.FaceBlendshapes
+import com.example.domain.model.HandDetection
+import com.example.domain.model.HandShapeResult
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.Point3D
 import com.example.domain.puppet.MotionDriveSignal
@@ -151,6 +153,79 @@ class MotionPuppetWarperTest {
                 "Neytral",
                 FaceBlendshapes(eyeBlinkLeft = 0.8f, eyeBlinkRight = 0.05f)
             )
+        )
+    }
+
+    @Test
+    fun `selfie hand landmarks drive arm lift and geometric mouthOpenRatio drives jawOpen`() {
+        val bmp = sampleTargetBitmap()
+        val faceLm = sampleFaceLandmarks()
+        val model = warper.buildTargetModel(
+            bmp,
+            HolisticFrameResult(
+                timestampMs = 1L,
+                imageWidth = 400,
+                imageHeight = 500,
+                isMirrored = false,
+                face = FaceAnalysisResult(
+                    landmarks = faceLm,
+                    headYawDegrees = 0f,
+                    headPitchDegrees = 0f,
+                    headRollDegrees = 0f,
+                    mouthOpenRatio = 0.02f,
+                    expressionLabel = "Neytral"
+                )
+            )
+        )
+
+        // Mirrored selfie with raised hand on right side of screen (raw palm.x = 0.25 -> screenX = 0.75)
+        // and wide open mouth via geometry even if blendshapes are null
+        val palmPts = MutableList(21) { Point3D(0.25f, 0.40f, 0f, 1f) }
+        val selfieDrive = HolisticFrameResult(
+            timestampMs = 50L,
+            imageWidth = 480,
+            imageHeight = 640,
+            isMirrored = true,
+            face = FaceAnalysisResult(
+                landmarks = faceLm,
+                headYawDegrees = 0f,
+                headPitchDegrees = 0f,
+                headRollDegrees = 0f,
+                mouthOpenRatio = 0.19f,
+                expressionLabel = "Og'iz ochiq",
+                blendshapes = null
+            ),
+            hands = listOf(
+                HandDetection(
+                    handedness = "Left",
+                    handednessLabelUz = "Chap kaft",
+                    confidence = 0.95f,
+                    landmarks = palmPts,
+                    worldLandmarks = emptyList(),
+                    shape = HandShapeResult(
+                        gestureName = "Ochiq kaft (5 barmoq)",
+                        confidence = 0.96f,
+                        extendedCount = 5,
+                        fingers = emptyList(),
+                        palmOrientation = "Oldga",
+                        fingerSpreadDegrees = 32f
+                    )
+                )
+            )
+        )
+
+        val signal = MotionPuppetWarper.computeRawSignal(selfieDrive, model)
+        assertTrue("Geometric mouthOpenRatio=0.19 must open jaw strongly", signal.jawOpen > 0.65f)
+        assertTrue("Raised selfie hand must lift viewer-right avatar arm", signal.leftArmDeltaY < -0.18f)
+        assertTrue("Selfie hand lift adds subtle sympathetic torso lift", signal.torsoLiftY < -0.05f)
+
+        val rect = RectF(0f, 0f, 400f, 500f)
+        val openMesh = MotionPuppetWarper.buildDeformedMesh(rect, model, MotionDriveSignal(jawOpen = 0.85f))
+        val upperLip = MotionPuppetWarper.sampleMeshPoint(openMesh, MotionPuppetWarper.MESH_COLS, MotionPuppetWarper.MESH_ROWS, 0.50f, 0.415f)
+        val lowerLip = MotionPuppetWarper.sampleMeshPoint(openMesh, MotionPuppetWarper.MESH_COLS, MotionPuppetWarper.MESH_ROWS, 0.50f, 0.485f)
+        assertTrue(
+            "Upper lip must sit above lower lip and stretch gap cleanly when jawOpen=0.85",
+            (lowerLip.y - upperLip.y) > (0.485f - 0.415f) * 500f + 12f
         )
     }
 }

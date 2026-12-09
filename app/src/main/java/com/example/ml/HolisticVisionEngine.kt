@@ -2,11 +2,15 @@ package com.example.ml
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.example.domain.analyzer.BiomechanicsAnalyzer
+import com.example.domain.analyzer.HolisticStabilizer
 import com.example.domain.model.FaceAnalysisResult
 import com.example.domain.model.FaceBlendshapes
 import com.example.domain.model.HandDetection
@@ -39,10 +43,18 @@ class HolisticVisionEngine(
     private val runningMode: RunningMode = RunningMode.VIDEO
 ) {
     private val analyzer = BiomechanicsAnalyzer()
+    private val stabilizer = HolisticStabilizer()
 
     private val poseExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val handExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val faceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private var rgbaScratchBitmap: Bitmap? = null
+    private var scaledScratchBitmap: Bitmap? = null
+    private val scratchCanvas = Canvas()
+    private val scratchMatrix = Matrix()
+    private val scratchPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var rowCopyScratch: ByteArray? = null
 
     @Volatile
     private var poseLandmarker: PoseLandmarker? = null
@@ -121,43 +133,90 @@ class HolisticVisionEngine(
         preset: SpeedPreset = SpeedPreset.FAST,
         enableSegmentation: Boolean = false
     ): HolisticFrameResult {
-        val rawBitmap = imageProxy.toBitmap()
-        val rotation = imageProxy.imageInfo.rotationDegrees
-        val uprightBitmap = if (rotation != 0) {
-            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-            Bitmap.createBitmap(
-                rawBitmap,
-                0,
-                0,
-                rawBitmap.width,
-                rawBitmap.height,
-                matrix,
-                true
-            ).also {
-                if (it !== rawBitmap) rawBitmap.recycle()
-            }
-        } else {
-            rawBitmap
-        }
+        val inputBitmap = extractUprightScaledBitmap(imageProxy, preset)
 
         val nowMs = SystemClock.uptimeMillis().let {
             if (it <= lastFrameTimestampMs) lastFrameTimestampMs + 1 else it
         }
         lastFrameTimestampMs = nowMs
 
-        return try {
-            runInference(
-                bitmap = uprightBitmap,
-                timestampMs = nowMs,
-                mode = mode,
-                preset = preset,
-                isMirrored = isFrontCamera,
-                isStaticImage = false,
-                enableSegmentation = enableSegmentation
-            )
-        } finally {
-            uprightBitmap.recycle()
+        return runInference(
+            bitmap = inputBitmap,
+            timestampMs = nowMs,
+            mode = mode,
+            preset = preset,
+            isMirrored = isFrontCamera,
+            isStaticImage = false,
+            enableSegmentation = enableSegmentation
+        )
+    }
+
+    private fun extractUprightScaledBitmap(
+        imageProxy: ImageProxy,
+        preset: SpeedPreset
+    ): Bitmap {
+        val srcW = imageProxy.width
+        val srcH = imageProxy.height
+        val rotation = imageProxy.imageInfo.rotationDegrees
+
+        var recycledTempSource: Bitmap? = null
+        val srcBmp: Bitmap = if (imageProxy.format == PixelFormat.RGBA_8888 && imageProxy.planes.isNotEmpty()) {
+            val scratch = rgbaScratchBitmap?.takeIf { !it.isRecycled && it.width == srcW && it.height == srcH }
+                ?: Bitmap.createBitmap(srcW, srcH, Bitmap.Config.ARGB_8888).also {
+                    rgbaScratchBitmap?.recycle()
+                    rgbaScratchBitmap = it
+                }
+            val plane = imageProxy.planes[0]
+            val buf = plane.buffer
+            buf.rewind()
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride
+            val tightBytesPerRow = srcW * pixelStride
+            if (rowStride == tightBytesPerRow) {
+                scratch.copyPixelsFromBuffer(buf)
+            } else {
+                val needed = tightBytesPerRow * srcH
+                val packed = rowCopyScratch?.takeIf { it.size >= needed }
+                    ?: ByteArray(needed).also { rowCopyScratch = it }
+                for (row in 0 until srcH) {
+                    buf.position(row * rowStride)
+                    buf.get(packed, row * tightBytesPerRow, tightBytesPerRow)
+                }
+                scratch.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(packed, 0, needed))
+            }
+            scratch
+        } else {
+            imageProxy.toBitmap().also { recycledTempSource = it }
         }
+
+        val uprightW = if (rotation == 90 || rotation == 270) srcH else srcW
+        val uprightH = if (rotation == 90 || rotation == 270) srcW else srcH
+        val targetMax = maxOf(preset.analysisWidth, preset.analysisHeight)
+        val scale = (targetMax.toFloat() / maxOf(uprightW, uprightH).coerceAtLeast(1).toFloat()).coerceAtMost(1f)
+        val dstW = (uprightW * scale).roundToInt().coerceAtLeast(64)
+        val dstH = (uprightH * scale).roundToInt().coerceAtLeast(64)
+
+        val dstBmp = scaledScratchBitmap?.takeIf { !it.isRecycled && it.width == dstW && it.height == dstH }
+            ?: Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also {
+                scaledScratchBitmap?.recycle()
+                scaledScratchBitmap = it
+            }
+
+        scratchMatrix.reset()
+        scratchMatrix.postTranslate(-srcW * 0.5f, -srcH * 0.5f)
+        if (rotation != 0) {
+            scratchMatrix.postRotate(rotation.toFloat())
+        }
+        if (scale < 0.999f) {
+            scratchMatrix.postScale(scale, scale)
+        }
+        scratchMatrix.postTranslate(dstW * 0.5f, dstH * 0.5f)
+
+        scratchCanvas.setBitmap(dstBmp)
+        scratchCanvas.drawBitmap(srcBmp, scratchMatrix, scratchPaint)
+        scratchCanvas.setBitmap(null)
+        recycledTempSource?.recycle()
+        return dstBmp
     }
 
     fun analyzeVideoFrame(
@@ -228,7 +287,11 @@ class HolisticVisionEngine(
                     Log.w(TAG, "Pose inference error, falling back to CPU if needed", t)
                     if (poseUsingGpu) {
                         runCatching { detector.close() }
-                        val fallback = createPoseLandmarker(SpeedPreset.ACCURATE, enableSegmentation)
+                        val fallback = try {
+                            buildPoseLandmarker(preset.poseModelAsset, Delegate.CPU, enableSegmentation) to false
+                        } catch (_: Throwable) {
+                            null to false
+                        }
                         poseLandmarker = fallback.first
                         poseUsingGpu = false
                     }
@@ -379,7 +442,7 @@ class HolisticVisionEngine(
                 (faceResultAnalysis?.landmarks?.size ?: 0)
         val delegateLabel = if (poseUsingGpu || handUsingGpu || faceUsingGpu) "GPU" else "CPU"
 
-        return HolisticFrameResult(
+        val rawResult = HolisticFrameResult(
             timestampMs = timestampMs,
             imageWidth = bitmap.width,
             imageHeight = bitmap.height,
@@ -394,6 +457,7 @@ class HolisticVisionEngine(
             totalLandmarksCount = totalLandmarks,
             activeDelegateLabel = delegateLabel
         )
+        return if (isStaticImage) rawResult else stabilizer.stabilize(rawResult)
     }
 
     private fun buildForegroundCutout(
@@ -418,14 +482,14 @@ class HolisticVisionEngine(
             val floatBuf = ByteBufferExtractor.extract(maskImg).asFloatBuffer()
             floatBuf.rewind()
             val alphaGrid = FloatArray(mw * mh)
-            val lowThreshold = if (erodeEdges) 0.42f else 0.30f
-            val span = if (erodeEdges) 0.28f else 0.32f
+            val lowThreshold = if (erodeEdges) 0.48f else 0.30f
+            val span = if (erodeEdges) 0.24f else 0.32f
             for (i in 0 until mw * mh) {
                 val conf = floatBuf.get(i)
                 alphaGrid[i] = ((conf - lowThreshold) / span).coerceIn(0f, 1f)
             }
 
-            // Erode boundary by 1px when cutting static actor photo so original room/wall halo never leaks
+            // Erode boundary and defringe outer pixels against corner background colors when cutting static actor photo
             val finalAlpha = if (erodeEdges && mw > 4 && mh > 4) {
                 val eroded = FloatArray(mw * mh)
                 for (y in 0 until mh) {
@@ -442,7 +506,7 @@ class HolisticVisionEngine(
                             alphaGrid[row + xL],
                             alphaGrid[row + xR]
                         )
-                        eroded[row + x] = minNeighbor * 0.7f + alphaGrid[row + x] * 0.3f
+                        eroded[row + x] = minNeighbor * 0.78f + alphaGrid[row + x] * 0.22f
                     }
                 }
                 eroded
@@ -450,17 +514,55 @@ class HolisticVisionEngine(
                 alphaGrid
             }
 
+            // Collect likely background samples from outer border pixels with low mask confidence
+            val bgSamples = if (erodeEdges && mw > 8 && mh > 8) {
+                val collected = ArrayList<Int>(48)
+                val stepX = (mw / 10).coerceAtLeast(1)
+                val stepY = (mh / 10).coerceAtLeast(1)
+                for (x in 0 until mw step stepX) {
+                    if (finalAlpha[x] < 0.2f) collected.add(srcPixels[x])
+                    val botIdx = (mh - 1) * mw + x
+                    if (finalAlpha[botIdx] < 0.2f) collected.add(srcPixels[botIdx])
+                }
+                for (y in 0 until mh step stepY) {
+                    val leftIdx = y * mw
+                    if (finalAlpha[leftIdx] < 0.2f) collected.add(srcPixels[leftIdx])
+                    val rightIdx = y * mw + (mw - 1)
+                    if (finalAlpha[rightIdx] < 0.2f) collected.add(srcPixels[rightIdx])
+                }
+                collected.toIntArray()
+            } else {
+                IntArray(0)
+            }
+
             val outPixels = IntArray(mw * mh)
             for (y in 0 until mh) {
                 val rowOffset = y * mw
                 for (x in 0 until mw) {
-                    val alphaNorm = finalAlpha[rowOffset + x]
+                    var alphaNorm = finalAlpha[rowOffset + x]
+                    val px = srcPixels[rowOffset + x]
+                    if (erodeEdges && alphaNorm in 0.03f..0.92f && bgSamples.isNotEmpty()) {
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        var minDistSq = Int.MAX_VALUE
+                        for (bg in bgSamples) {
+                            val dr = r - ((bg ushr 16) and 0xFF)
+                            val dg = g - ((bg ushr 8) and 0xFF)
+                            val db = b - (bg and 0xFF)
+                            val dSq = dr * dr + dg * dg + db * db
+                            if (dSq < minDistSq) minDistSq = dSq
+                        }
+                        if (minDistSq < 2600) {
+                            alphaNorm *= (minDistSq / 2600f).coerceIn(0f, 1f)
+                        }
+                    }
                     val dstX = if (isMirrored) (mw - 1 - x) else x
                     val dstIdx = rowOffset + dstX
-                    if (alphaNorm <= 0.03f) {
+                    if (alphaNorm <= 0.04f) {
                         outPixels[dstIdx] = 0
                     } else {
-                        val rgb = srcPixels[rowOffset + x] and 0x00FFFFFF
+                        val rgb = px and 0x00FFFFFF
                         val a = (alphaNorm * 255f).roundToInt().coerceIn(0, 255)
                         outPixels[dstIdx] = (a shl 24) or rgb
                     }
@@ -472,6 +574,7 @@ class HolisticVisionEngine(
 
     fun resetMotion() {
         analyzer.resetMotionTracking()
+        stabilizer.reset()
     }
 
     @Synchronized
@@ -491,6 +594,11 @@ class HolisticVisionEngine(
     @Synchronized
     fun close() {
         closeLandmarkersOnly()
+        rgbaScratchBitmap?.recycle()
+        rgbaScratchBitmap = null
+        scaledScratchBitmap?.recycle()
+        scaledScratchBitmap = null
+        rowCopyScratch = null
         poseExecutor.shutdownNow()
         handExecutor.shutdownNow()
         faceExecutor.shutdownNow()

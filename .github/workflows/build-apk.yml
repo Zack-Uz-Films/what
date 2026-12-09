@@ -52,16 +52,15 @@ jobs:
             if [ -f debug.keystore.base64 ]; then
               tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
             else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              echo "ERROR: debug.keystore.base64 missing! Cannot generate mismatched signing key."
+              exit 1
             fi
+          fi
+          ACTUAL_SHA1=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -oE '([0-9A-F]{2}:){19}[0-9A-F]{2}' | head -n 1)
+          EXPECTED_SHA1="D1:58:4F:C5:71:99:0B:6F:EB:23:A1:AF:81:6B:FC:34:B3:66:DC:DC"
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: Keystore SHA1 mismatch! Expected $EXPECTED_SHA1, got $ACTUAL_SHA1"
+            exit 1
           fi
 
       - name: Setup Gradle 9.3.1

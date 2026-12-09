@@ -177,7 +177,7 @@ class Mp4VideoExporter(private val context: Context) {
             if (preserveVideoBackground) {
                 onProgress(0.05f, "1/2 Orqa fon tozalanmoqda...", null)
                 videoEngine.ensureInitialized(trackingMode, speedPreset, enableSegmentation = true)
-                val sampleCount = 12
+                val sampleCount = 14
                 val samples = mutableListOf<CleanPlateBuilder.FrameMaskSample>()
                 for (s in 0 until sampleCount) {
                     currentCoroutineContext().ensureActive()
@@ -290,7 +290,7 @@ class Mp4VideoExporter(private val context: Context) {
                             drivingFrame = drivingFrame,
                             target = targetModel,
                             referenceFrame = refDrivingFrame,
-                            smoothingAlpha = 0.58f
+                            smoothingAlpha = 0.72f
                         )
                     } else {
                         MotionDriveSignal()
@@ -360,7 +360,7 @@ class Mp4VideoExporter(private val context: Context) {
                                         drivingBitmap = extracted,
                                         signal = signal,
                                         requestedMode = ActorReplaceMode.FULL_PERSON,
-                                        enableToneMatch = false
+                                        enableToneMatch = enableToneMatch
                                     )
                                 }
                             }

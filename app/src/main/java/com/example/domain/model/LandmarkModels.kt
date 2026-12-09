@@ -48,17 +48,17 @@ enum class SpeedPreset(
 ) {
     FAST(
         label = "Tez (GPU)",
-        analysisWidth = 320,
-        analysisHeight = 240,
+        analysisWidth = 256,
+        analysisHeight = 192,
         poseModelAsset = "pose_landmarker_lite.task",
         preferGpu = true
     ),
     ACCURATE(
         label = "Aniq (Full)",
-        analysisWidth = 480,
-        analysisHeight = 360,
+        analysisWidth = 384,
+        analysisHeight = 288,
         poseModelAsset = "pose_landmarker_full.task",
-        preferGpu = false
+        preferGpu = true
     )
 }
 

@@ -2,8 +2,9 @@ package com.example.domain.puppet
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Matrix
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import com.example.domain.model.FaceBlendshapes
 import com.example.domain.model.HolisticFrameResult
@@ -50,7 +51,8 @@ data class PuppetTargetModel(
     val rightKnee: PuppetAnchorPoint? = null,
     val leftAnkle: PuppetAnchorPoint? = null,
     val rightAnkle: PuppetAnchorPoint? = null,
-    val hasFullBody: Boolean = false
+    val hasFullBody: Boolean = false,
+    val faceOvalContour: List<PuppetAnchorPoint> = emptyList()
 )
 
 data class MotionDriveSignal(
@@ -155,6 +157,14 @@ class MotionPuppetWarper {
         val hasFullBody = lShoulder != null && rShoulder != null &&
             lHip != null && rHip != null && (lKnee != null || rKnee != null)
 
+        val faceOvalContour = if (hasFace) {
+            FACE_OVAL_INDICES.mapNotNull { idx ->
+                faceLm.getOrNull(idx)?.let { PuppetAnchorPoint(it.x, it.y) }
+            }
+        } else {
+            emptyList()
+        }
+
         return PuppetTargetModel(
             bitmap = bitmap,
             faceCenter = faceCenter,
@@ -185,7 +195,8 @@ class MotionPuppetWarper {
             rightKnee = rKnee,
             leftAnkle = posePt(27),
             rightAnkle = posePt(28),
-            hasFullBody = hasFullBody
+            hasFullBody = hasFullBody,
+            faceOvalContour = faceOvalContour
         )
     }
 
@@ -241,8 +252,9 @@ class MotionPuppetWarper {
         val left = (canvasWidth - drawW) * 0.5f
         val top = (canvasHeight - drawH) * 0.5f
 
+        val destRect = RectF(left, top, left + drawW, top + drawH)
         val verts = buildDeformedMesh(
-            rect = RectF(left, top, left + drawW, top + drawH),
+            rect = destRect,
             target = target,
             signal = signal
         )
@@ -257,11 +269,19 @@ class MotionPuppetWarper {
             0,
             bitmapPaint
         )
+        drawDynamicMouthCavityFromVerts(canvas, verts, MESH_COLS, MESH_ROWS, target, signal)
     }
 
     companion object {
         const val MESH_COLS = 24
         const val MESH_ROWS = 24
+
+        // Standard 36-point MediaPipe FaceMesh outer face oval boundary (clockwise from forehead top)
+        val FACE_OVAL_INDICES = listOf(
+            10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
+            397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
+            172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109
+        )
 
         fun computeRawSignal(
             driving: HolisticFrameResult,
@@ -281,14 +301,14 @@ class MotionPuppetWarper {
             val rawPitch = (face?.headPitchDegrees ?: refPitch) - refPitch
             val rawRoll = ((face?.headRollDegrees ?: refRoll) - refRoll) * mirrorSign
 
-            val jawOpen = (bs?.jawOpen ?: (((face?.mouthOpenRatio ?: 0.02f) - 0.02f) * 3.8f))
-                .coerceIn(0f, 1f)
+            val geoJaw = (((face?.mouthOpenRatio ?: 0.02f) - 0.020f) * 4.5f).coerceIn(0f, 1f)
+            val jawOpen = maxOf((bs?.jawOpen ?: 0f) * 1.15f, geoJaw).coerceIn(0f, 1f)
             val smile = (bs?.avgSmile ?: 0f).coerceIn(0f, 1f)
             val blinkL = if (driving.isMirrored) (bs?.eyeBlinkRight ?: 0f) else (bs?.eyeBlinkLeft ?: 0f)
             val blinkR = if (driving.isMirrored) (bs?.eyeBlinkLeft ?: 0f) else (bs?.eyeBlinkRight ?: 0f)
             val browLift = (bs?.browInnerUp ?: 0f).coerceIn(0f, 1f)
 
-            // Body pose deltas
+            // Body pose + hand landmark deltas (screen-side aligned so mirrored selfie mirrors portrait cleanly)
             val pose = driving.poseLandmarks
             var torsoLeanX = 0f
             var torsoLiftY = 0f
@@ -297,39 +317,75 @@ class MotionPuppetWarper {
             var rArmDx = 0f
             var rArmDy = 0f
 
-            if (pose.size >= 25) {
-                val ls = pose[11]
-                val rs = pose[12]
-                val lw = pose[15]
-                val rw = pose[16]
-                val refPose = reference?.poseLandmarks
+            val refPose = reference?.poseLandmarks
+            val ls = pose.getOrNull(11)?.takeIf { it.visibility > 0.18f }
+            val rs = pose.getOrNull(12)?.takeIf { it.visibility > 0.18f }
+            val drvFaceX = face?.landmarks?.getOrNull(1)?.x ?: pose.getOrNull(0)?.x ?: 0.5f
+            val screenFaceX = if (driving.isMirrored) (1f - drvFaceX) else drvFaceX
 
+            if (ls != null && rs != null) {
                 val midX = (ls.x + rs.x) * 0.5f
                 val midY = (ls.y + rs.y) * 0.5f
                 val refMidX = if (refPose != null && refPose.size >= 13) (refPose[11].x + refPose[12].x) * 0.5f else 0.5f
                 val refMidY = if (refPose != null && refPose.size >= 13) (refPose[11].y + refPose[12].y) * 0.5f else 0.48f
 
-                torsoLeanX = ((midX - refMidX) * mirrorSign).coerceIn(-0.18f, 0.18f)
-                torsoLiftY = (midY - refMidY).coerceIn(-0.14f, 0.14f)
+                torsoLeanX = ((midX - refMidX) * mirrorSign).coerceIn(-0.22f, 0.22f)
+                torsoLiftY = (midY - refMidY).coerceIn(-0.18f, 0.18f)
+            }
 
-                if (lw.visibility > 0.35f && ls.visibility > 0.35f) {
-                    val relX = (lw.x - ls.x) * mirrorSign
-                    val relY = lw.y - ls.y
-                    val targetRelX = (target.leftWrist?.x ?: (target.leftShoulder?.x ?: 0.35f)) -
-                        (target.leftShoulder?.x ?: 0.35f)
-                    val targetRelY = (target.leftWrist?.y ?: 0.72f) - (target.leftShoulder?.y ?: 0.52f)
-                    lArmDx = (relX - targetRelX).coerceIn(-0.22f, 0.22f)
-                    lArmDy = (relY - targetRelY).coerceIn(-0.25f, 0.25f)
+            // Target portrait facing viewer: leftShoulder (idx 11) sits on viewer's right (~0.68), rightShoulder (idx 12) on viewer's left (~0.32).
+            // When mirrored, driving idx 16 (raw left -> screen right) maps to avatar viewer-right (lArm); idx 15 (raw right -> screen left) maps to avatar viewer-left (rArm).
+            val armForLSide = if (driving.isMirrored) pose.getOrNull(16)?.takeIf { it.visibility > 0.22f } else pose.getOrNull(15)?.takeIf { it.visibility > 0.22f }
+            val shoulderForLSide = if (driving.isMirrored) rs else ls
+            if (armForLSide != null) {
+                val baseX = shoulderForLSide?.x ?: if (driving.isMirrored) 0.35f else 0.65f
+                val baseY = shoulderForLSide?.y ?: 0.68f
+                val relX = (armForLSide.x - baseX) * mirrorSign
+                val relY = armForLSide.y - baseY
+                val tgtShoulderX = target.leftShoulder?.x ?: (target.faceCenter.x + target.faceWidth * 0.95f).coerceIn(0.56f, 0.86f)
+                val tgtShoulderY = target.leftShoulder?.y ?: (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
+                val targetRelX = (target.leftWrist?.x ?: (tgtShoulderX + 0.06f)) - tgtShoulderX
+                val targetRelY = (target.leftWrist?.y ?: (tgtShoulderY + 0.16f)) - tgtShoulderY
+                lArmDx = (relX - targetRelX).coerceIn(-0.36f, 0.36f)
+                lArmDy = (relY - targetRelY).coerceIn(-0.44f, 0.30f)
+            }
+
+            val armForRSide = if (driving.isMirrored) pose.getOrNull(15)?.takeIf { it.visibility > 0.22f } else pose.getOrNull(16)?.takeIf { it.visibility > 0.22f }
+            val shoulderForRSide = if (driving.isMirrored) ls else rs
+            if (armForRSide != null) {
+                val baseX = shoulderForRSide?.x ?: if (driving.isMirrored) 0.65f else 0.35f
+                val baseY = shoulderForRSide?.y ?: 0.68f
+                val relX = (armForRSide.x - baseX) * mirrorSign
+                val relY = armForRSide.y - baseY
+                val tgtShoulderX = target.rightShoulder?.x ?: (target.faceCenter.x - target.faceWidth * 0.95f).coerceIn(0.14f, 0.44f)
+                val tgtShoulderY = target.rightShoulder?.y ?: (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
+                val targetRelX = (target.rightWrist?.x ?: (tgtShoulderX - 0.06f)) - tgtShoulderX
+                val targetRelY = (target.rightWrist?.y ?: (tgtShoulderY + 0.16f)) - tgtShoulderY
+                rArmDx = (relX - targetRelX).coerceIn(-0.36f, 0.36f)
+                rArmDy = (relY - targetRelY).coerceIn(-0.44f, 0.30f)
+            }
+
+            // Direct HandLandmarker fusion (crucial in selfie close-ups where elbows/shoulders sit below frame)
+            for (hand in driving.hands) {
+                val palm = hand.landmarks.getOrNull(9) ?: hand.landmarks.firstOrNull() ?: continue
+                val screenHandX = if (driving.isMirrored) (1f - palm.x) else palm.x
+                val isViewerRightSide = screenHandX >= screenFaceX
+                val handDy = (palm.y - 0.72f).coerceIn(-0.48f, 0.22f)
+                if (isViewerRightSide) {
+                    val handDx = (screenHandX - 0.68f).coerceIn(-0.36f, 0.36f)
+                    if (kotlin.math.abs(handDy) > kotlin.math.abs(lArmDy)) lArmDy = handDy
+                    if (kotlin.math.abs(handDx) > kotlin.math.abs(lArmDx)) lArmDx = handDx
+                } else {
+                    val handDx = (screenHandX - 0.32f).coerceIn(-0.36f, 0.36f)
+                    if (kotlin.math.abs(handDy) > kotlin.math.abs(rArmDy)) rArmDy = handDy
+                    if (kotlin.math.abs(handDx) > kotlin.math.abs(rArmDx)) rArmDx = handDx
                 }
-                if (rw.visibility > 0.35f && rs.visibility > 0.35f) {
-                    val relX = (rw.x - rs.x) * mirrorSign
-                    val relY = rw.y - rs.y
-                    val targetRelX = (target.rightWrist?.x ?: (target.rightShoulder?.x ?: 0.65f)) -
-                        (target.rightShoulder?.x ?: 0.65f)
-                    val targetRelY = (target.rightWrist?.y ?: 0.72f) - (target.rightShoulder?.y ?: 0.52f)
-                    rArmDx = (relX - targetRelX).coerceIn(-0.22f, 0.22f)
-                    rArmDy = (relY - targetRelY).coerceIn(-0.25f, 0.25f)
-                }
+            }
+
+            // Sympathetic chest/shoulder tilt when hands are raised even if pose shoulders aren't visible
+            if (ls == null || rs == null) {
+                torsoLeanX = ((lArmDx + rArmDx) * 0.28f).coerceIn(-0.20f, 0.20f)
+                torsoLiftY = (min(lArmDy, rArmDy) * 0.30f).coerceIn(-0.18f, 0.14f)
             }
 
             return MotionDriveSignal(
@@ -374,12 +430,12 @@ class MotionPuppetWarper {
             val browSigmaSq = (target.faceWidth * 0.18f).let { it * it }.coerceAtLeast(0.0007f)
             val bodySigmaSq = 0.045f
 
-            val yawShiftX = -sin(yawRad) * target.faceWidth * 0.42f
-            val pitchShiftY = sin(pitchRad) * target.faceHeight * 0.36f
-            val jawShiftY = signal.jawOpen * target.faceHeight * 0.22f
-            val smileShiftX = signal.smile * target.faceWidth * 0.12f
-            val smileLiftY = -signal.smile * target.faceHeight * 0.055f
-            val browLiftY = -signal.browLift * target.faceHeight * 0.065f
+            val yawShiftX = -sin(yawRad) * target.faceWidth * 0.54f
+            val pitchShiftY = sin(pitchRad) * target.faceHeight * 0.46f
+            val jawShiftY = signal.jawOpen * target.faceHeight * 0.28f
+            val smileShiftX = signal.smile * target.faceWidth * 0.16f
+            val smileLiftY = -signal.smile * target.faceHeight * 0.075f
+            val browLiftY = -signal.browLift * target.faceHeight * 0.088f
 
             var idx = 0
             for (row in 0..MESH_ROWS) {
@@ -397,9 +453,9 @@ class MotionPuppetWarper {
                         continue
                     }
 
-                    // Soft edge taper so deformation smoothly fades before borders
+                    // Soft edge taper kept minimal so lower-frame shoulders/arms move freely without border pinch
                     val borderTapering = min(min(u, 1f - u), min(v, 1f - v))
-                        .let { (it / 0.14f).coerceIn(0f, 1f) }
+                        .let { (it / 0.055f).coerceIn(0f, 1f) }
 
                     var dx = 0f
                     var dy = 0f
@@ -416,11 +472,20 @@ class MotionPuppetWarper {
                         dy += (rotY + pitchShiftY) * headWeight
                     }
 
-                    // 2. Jaw Open & Chin Drop
-                    val cdx = u - target.chin.x
-                    val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.16f)
-                    val jawWeight = exp((-(cdx * cdx + cdy * cdy) / mouthSigmaSq).toDouble()).toFloat()
-                    dy += jawShiftY * jawWeight
+                    // 2. True Upper/Lower Lip Split & Jaw Drop
+                    if (signal.jawOpen > 0.04f) {
+                        if (v >= target.mouthCenter.y - target.faceHeight * 0.01f) {
+                            val cdx = u - target.mouthCenter.x
+                            val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.11f)
+                            val jawWeight = exp((-(cdx * cdx + cdy * cdy) / (mouthSigmaSq * 1.15f)).toDouble()).toFloat()
+                            dy += jawShiftY * 1.18f * jawWeight
+                        } else {
+                            val udx = u - target.mouthCenter.x
+                            val udy = v - (target.mouthCenter.y - target.faceHeight * 0.03f)
+                            val upperW = exp((-(udx * udx + udy * udy) / (mouthSigmaSq * 0.45f)).toDouble()).toFloat()
+                            dy -= jawShiftY * 0.24f * upperW
+                        }
+                    }
 
                     // 3. Smile Corners (pull outward and upward)
                     if (signal.smile > 0.02f) {
@@ -462,38 +527,181 @@ class MotionPuppetWarper {
                         dy += browLiftY * (bwL + bwR).coerceAtMost(1f)
                     }
 
-                    // 6. Upper Body & Arm Sway (if target pose landmarks exist)
-                    val ls = target.leftShoulder
-                    val rs = target.rightShoulder
-                    if (ls != null && rs != null) {
-                        val sxMid = (ls.x + rs.x) * 0.5f
-                        val syMid = (ls.y + rs.y) * 0.5f
-                        val tdx = u - sxMid
-                        val tdy = v - syMid
-                        val tw = exp((-(tdx * tdx + tdy * tdy) / (bodySigmaSq * 1.6f)).toDouble()).toFloat()
-                        dx += signal.torsoLeanX * tw * 0.55f
-                        dy += signal.torsoLiftY * tw * 0.45f
+                    // 6. Upper Body, Shoulder & Arm Swing (consistent MediaPipe side coordinates: leftShoulder ~ 0.68, rightShoulder ~ 0.32)
+                    val ls = target.leftShoulder ?: PuppetAnchorPoint(
+                        (target.faceCenter.x + target.faceWidth * 0.95f).coerceIn(0.56f, 0.86f),
+                        (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
+                    )
+                    val rs = target.rightShoulder ?: PuppetAnchorPoint(
+                        (target.faceCenter.x - target.faceWidth * 0.95f).coerceIn(0.14f, 0.44f),
+                        (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
+                    )
+                    val sxMid = (ls.x + rs.x) * 0.5f
+                    val syMid = (ls.y + rs.y) * 0.5f
+                    val tdx = u - sxMid
+                    val tdy = v - syMid
+                    val tw = exp((-(tdx * tdx + tdy * tdy) / (bodySigmaSq * 1.9f)).toDouble()).toFloat()
+                    dx += signal.torsoLeanX * tw * 0.85f
+                    dy += signal.torsoLiftY * tw * 0.78f
 
-                        val lTarget = target.leftWrist ?: ls
-                        val lAx = u - lTarget.x
-                        val lAy = v - lTarget.y
-                        val lAw = exp((-(lAx * lAx + lAy * lAy) / bodySigmaSq).toDouble()).toFloat()
-                        dx += signal.leftArmDeltaX * lAw * 0.45f
-                        dy += signal.leftArmDeltaY * lAw * 0.45f
+                    val lTarget = target.leftWrist ?: PuppetAnchorPoint(
+                        (ls.x + 0.08f).coerceAtMost(0.92f),
+                        (ls.y + 0.14f).coerceAtMost(0.90f)
+                    )
+                    val lAx = u - lTarget.x
+                    val lAy = v - lTarget.y
+                    val lAw = exp((-(lAx * lAx + lAy * lAy) / (bodySigmaSq * 1.55f)).toDouble()).toFloat()
+                    dx += signal.leftArmDeltaX * lAw * 1.05f
+                    dy += signal.leftArmDeltaY * lAw * 1.05f
 
-                        val rTarget = target.rightWrist ?: rs
-                        val rAx = u - rTarget.x
-                        val rAy = v - rTarget.y
-                        val rAw = exp((-(rAx * rAx + rAy * rAy) / bodySigmaSq).toDouble()).toFloat()
-                        dx += signal.rightArmDeltaX * rAw * 0.45f
-                        dy += signal.rightArmDeltaY * rAw * 0.45f
-                    }
+                    val rTarget = target.rightWrist ?: PuppetAnchorPoint(
+                        (rs.x - 0.08f).coerceAtLeast(0.08f),
+                        (rs.y + 0.14f).coerceAtMost(0.90f)
+                    )
+                    val rAx = u - rTarget.x
+                    val rAy = v - rTarget.y
+                    val rAw = exp((-(rAx * rAx + rAy * rAy) / (bodySigmaSq * 1.55f)).toDouble()).toFloat()
+                    dx += signal.rightArmDeltaX * rAw * 1.05f
+                    dy += signal.rightArmDeltaY * rAw * 1.05f
 
                     verts[idx++] = baseX + dx * w * borderTapering
                     verts[idx++] = baseY + dy * h * borderTapering
                 }
             }
             return verts
+        }
+
+        private val mouthCavityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 22, 8, 14)
+            style = Paint.Style.FILL
+        }
+        private val mouthInnerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(150, 95, 28, 36)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+        }
+        private val teethPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(175, 238, 234, 228)
+            style = Paint.Style.FILL
+        }
+
+        /**
+         * Bilinearly samples a normalized (u, v) coordinate from a deformed bitmap mesh vertex grid.
+         */
+        fun sampleMeshPoint(
+            verts: FloatArray,
+            cols: Int,
+            rows: Int,
+            u: Float,
+            v: Float
+        ): PuppetAnchorPoint {
+            val cu = u.coerceIn(0f, 1f) * cols
+            val cv = v.coerceIn(0f, 1f) * rows
+            val c0 = cu.toInt().coerceIn(0, cols - 1)
+            val r0 = cv.toInt().coerceIn(0, rows - 1)
+            val c1 = (c0 + 1).coerceAtMost(cols)
+            val r1 = (r0 + 1).coerceAtMost(rows)
+            val fu = cu - c0
+            val fv = cv - r0
+            val stride = cols + 1
+
+            fun vx(r: Int, c: Int): Float = verts[(r * stride + c) * 2]
+            fun vy(r: Int, c: Int): Float = verts[(r * stride + c) * 2 + 1]
+
+            val topX = vx(r0, c0) * (1f - fu) + vx(r0, c1) * fu
+            val topY = vy(r0, c0) * (1f - fu) + vy(r0, c1) * fu
+            val botX = vx(r1, c0) * (1f - fu) + vx(r1, c1) * fu
+            val botY = vy(r1, c0) * (1f - fu) + vy(r1, c1) * fu
+
+            return PuppetAnchorPoint(
+                x = topX * (1f - fv) + botX * fv,
+                y = topY * (1f - fv) + botY * fv
+            )
+        }
+
+        /**
+         * Renders a rotated dark oral interior & subtle upper teeth directly from the deformed mesh vertices
+         * so mouth cavity remains locked between parted lips through yaw, pitch, roll, smile, and body warps.
+         */
+        fun drawDynamicMouthCavityFromVerts(
+            canvas: Canvas,
+            verts: FloatArray,
+            cols: Int,
+            rows: Int,
+            target: PuppetTargetModel,
+            signal: MotionDriveSignal
+        ) {
+            if (signal.jawOpen <= 0.14f) return
+            val mLeft = sampleMeshPoint(verts, cols, rows, target.mouthLeft.x, target.mouthLeft.y)
+            val mRight = sampleMeshPoint(verts, cols, rows, target.mouthRight.x, target.mouthRight.y)
+            val mouthW = hypot(mRight.x - mLeft.x, mRight.y - mLeft.y).coerceAtLeast(8f)
+            val mUpper = sampleMeshPoint(verts, cols, rows, target.mouthCenter.x, (target.mouthCenter.y - target.faceHeight * 0.015f).coerceIn(0f, 1f))
+            val mLower = sampleMeshPoint(verts, cols, rows, target.mouthCenter.x, (target.mouthCenter.y + target.faceHeight * 0.03f).coerceIn(0f, 1f))
+
+            val midX = (mLeft.x + mRight.x) * 0.5f
+            val midY = (mLeft.y + mRight.y) * 0.5f
+            val angleDeg = Math.toDegrees(
+                kotlin.math.atan2((mRight.y - mLeft.y).toDouble(), (mRight.x - mLeft.x).toDouble())
+            ).toFloat()
+
+            val meshGap = hypot(mLower.x - mUpper.x, mLower.y - mUpper.y)
+            val upperLift = (mouthW * signal.jawOpen * 0.12f).coerceAtLeast(1.5f)
+            val lowerDrop = max(meshGap * 0.72f, mouthW * signal.jawOpen * 0.44f).coerceAtLeast(4f)
+
+            canvas.save()
+            canvas.translate(midX, midY)
+            canvas.rotate(angleDeg)
+            drawMouthCavityGeometry(
+                canvas = canvas,
+                mxL = -mouthW * 0.5f,
+                mxR = mouthW * 0.5f,
+                cx = 0f,
+                cornerY = 0f,
+                upperY = -upperLift,
+                lowerY = lowerDrop,
+                jawOpen = signal.jawOpen
+            )
+            canvas.restore()
+        }
+
+        fun drawMouthCavityGeometry(
+            canvas: Canvas,
+            mxL: Float,
+            mxR: Float,
+            cx: Float,
+            cornerY: Float,
+            upperY: Float,
+            lowerY: Float,
+            jawOpen: Float
+        ) {
+            if (jawOpen <= 0.14f) return
+            val alphaScale = ((jawOpen - 0.14f) / 0.25f).coerceIn(0f, 1f)
+            val inset = (mxR - mxL) * 0.07f
+            val lx = mxL + inset
+            val rx = mxR - inset
+
+            val path = Path().apply {
+                moveTo(lx, cornerY)
+                quadTo(cx, upperY, rx, cornerY)
+                quadTo(cx, lowerY, lx, cornerY)
+                close()
+            }
+
+            mouthCavityPaint.alpha = (232 * alphaScale).toInt()
+            canvas.drawPath(path, mouthCavityPaint)
+
+            if (jawOpen > 0.24f) {
+                canvas.save()
+                canvas.clipPath(path)
+                val teethH = ((lowerY - upperY) * 0.28f).coerceAtLeast(2.5f)
+                val teethRect = RectF(lx + (rx - lx) * 0.14f, upperY, rx - (rx - lx) * 0.14f, upperY + teethH)
+                teethPaint.alpha = (165 * alphaScale).toInt()
+                canvas.drawRoundRect(teethRect, teethH * 0.5f, teethH * 0.5f, teethPaint)
+                canvas.restore()
+            }
+
+            mouthInnerRimPaint.alpha = (135 * alphaScale).toInt()
+            canvas.drawPath(path, mouthInnerRimPaint)
         }
     }
 }

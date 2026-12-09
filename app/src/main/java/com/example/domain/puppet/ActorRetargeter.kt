@@ -9,6 +9,8 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import com.example.domain.analyzer.AnchorListStabilizer
+import com.example.domain.analyzer.OneEuroScalarFilter
 import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.Point3D
@@ -40,21 +42,37 @@ data class JointCorrespondences(
  */
 class ActorRetargeter {
 
-    private var smoothedDestAnchors: MutableList<PuppetAnchorPoint>? = null
+    private val anchorStabilizer = AnchorListStabilizer(minCutoff = 2.0f, beta = 1.9f)
+    private val rootXFilter = OneEuroScalarFilter(minCutoff = 1.8f, beta = 1.6f)
+    private val rootYFilter = OneEuroScalarFilter(minCutoff = 1.8f, beta = 1.6f)
+    private val scaleFilter = OneEuroScalarFilter(minCutoff = 1.5f, beta = 0.35f)
+    private val torsoRollFilter = OneEuroScalarFilter(minCutoff = 1.8f, beta = 0.25f)
+    private val headRollFilter = OneEuroScalarFilter(minCutoff = 2.2f, beta = 0.25f)
+    private var lastFilterTimestampMs: Long = -1L
+    private val heldPoseJoints = HashMap<Int, Pair<Point3D, Int>>()
     private var cachedFeatheredHead: Bitmap? = null
     private var cachedHeadSourceRef: Bitmap? = null
+    private var cachedTargetModelRef: PuppetTargetModel? = null
 
     private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun reset() {
-        smoothedDestAnchors = null
+        anchorStabilizer.reset()
+        rootXFilter.reset()
+        rootYFilter.reset()
+        scaleFilter.reset()
+        torsoRollFilter.reset()
+        headRollFilter.reset()
+        lastFilterTimestampMs = -1L
+        heldPoseJoints.clear()
     }
 
     fun release() {
         cachedFeatheredHead?.recycle()
         cachedFeatheredHead = null
         cachedHeadSourceRef = null
+        cachedTargetModelRef = null
     }
 
     fun renderReplacedActor(
@@ -111,8 +129,9 @@ class ActorRetargeter {
         signal: MotionDriveSignal
     ) {
         val cutout = target.segmentedCutout?.takeIf { !it.isRecycled } ?: target.bitmap
-        val rawCorr = buildCorrespondences(target, drivingFrame, canvasWidth, canvasHeight)
-        val smoothedCorr = smoothCorrespondences(rawCorr)
+        val continuousFrame = holdTransientOccludedPoseJoints(drivingFrame)
+        val rawCorr = buildCorrespondences(target, continuousFrame, canvasWidth, canvasHeight)
+        val smoothedCorr = smoothCorrespondences(rawCorr, continuousFrame.timestampMs)
 
         drawGroundingShadow(canvas, canvasWidth, canvasHeight, smoothedCorr)
 
@@ -133,6 +152,14 @@ class ActorRetargeter {
             null,
             0,
             drawPaint
+        )
+        MotionPuppetWarper.drawDynamicMouthCavityFromVerts(
+            canvas = canvas,
+            verts = verts,
+            cols = RET_COLS,
+            rows = RET_ROWS,
+            target = target,
+            signal = signal
         )
     }
 
@@ -155,6 +182,8 @@ class ActorRetargeter {
             ?: drivingFrame.poseLandmarks.getOrNull(5)
         val dCheekL = drivingFrame.face?.landmarks?.getOrNull(234)
         val dCheekR = drivingFrame.face?.landmarks?.getOrNull(454)
+        val dForehead = drivingFrame.face?.landmarks?.getOrNull(10)
+        val dChin = drivingFrame.face?.landmarks?.getOrNull(152)
 
         val drivingFaceW = when {
             dCheekL != null && dCheekR != null -> hypot(dCheekR.x - dCheekL.x, dCheekR.y - dCheekL.y)
@@ -165,9 +194,17 @@ class ActorRetargeter {
         val drvImgW = drivingFrame.imageWidth.coerceAtLeast(1).toFloat()
         val drvImgH = drivingFrame.imageHeight.coerceAtLeast(1).toFloat()
         val cropScale = max(canvasWidth / drvImgW, canvasHeight / drvImgH)
-        val drivingFacePxW = drivingFaceW * drvImgW * cropScale * 1.14f
+        val drivingFacePxW = drivingFaceW * drvImgW * cropScale * 1.04f
         val targetFacePxInHead = (target.faceWidth * headCutout.width.toFloat()).coerceAtLeast(12f)
-        val headPxScale = (drivingFacePxW / targetFacePxInHead).coerceIn(0.25f, 4.2f)
+        val widthScale = drivingFacePxW / targetFacePxInHead
+        val heightScale = if (dForehead != null && dChin != null) {
+            val drvFacePxH = hypot(dChin.x - dForehead.x, dChin.y - dForehead.y) * drvImgH * cropScale * 1.03f
+            val tgtFacePxH = (target.faceHeight * headCutout.height.toFloat()).coerceAtLeast(14f)
+            drvFacePxH / tgtFacePxH
+        } else {
+            widthScale
+        }
+        val headPxScale = (widthScale * 0.65f + heightScale * 0.35f).coerceIn(0.25f, 4.2f)
 
         // Sorted eyes prevent +-180 deg atan2 wrap-around bugs
         val drivingRollDeg = if (dLeftEye != null && dRightEye != null) {
@@ -228,13 +265,23 @@ class ActorRetargeter {
             0,
             drawPaint
         )
+        MotionPuppetWarper.drawDynamicMouthCavityFromVerts(
+            canvas = canvas,
+            verts = localVerts,
+            cols = MotionPuppetWarper.MESH_COLS,
+            rows = MotionPuppetWarper.MESH_ROWS,
+            target = target,
+            signal = signal
+        )
         canvas.restore()
     }
 
     private fun getOrBuildFeatheredHead(target: PuppetTargetModel): Bitmap {
         val baseSrc = target.segmentedCutout?.takeIf { !it.isRecycled } ?: target.bitmap
         val cached = cachedFeatheredHead
-        if (cached != null && !cached.isRecycled && cachedHeadSourceRef === baseSrc) {
+        if (cached != null && !cached.isRecycled &&
+            cachedHeadSourceRef === baseSrc && cachedTargetModelRef === target
+        ) {
             return cached
         }
         cached?.recycle()
@@ -244,31 +291,31 @@ class ActorRetargeter {
         val srcPixels = IntArray(w * h)
         baseSrc.getPixels(srcPixels, 0, w, 0, 0, w, h)
 
-        val cx = target.faceCenter.x
-        val cy = target.faceCenter.y - target.faceHeight * 0.06f
-        val rx = (target.faceWidth * 0.96f).coerceIn(0.16f, 0.50f)
-        val ry = (target.faceHeight * 1.05f).coerceIn(0.20f, 0.56f)
-
-        val out = IntArray(w * h)
-        for (y in 0 until h) {
-            val v = y.toFloat() / h.toFloat()
-            val ny = (v - cy) / ry
-            val nySq = ny * ny
-            val row = y * w
-            for (x in 0 until w) {
-                val u = x.toFloat() / w.toFloat()
-                val nx = (u - cx) / rx
-                val dist = kotlin.math.sqrt(nx * nx + nySq)
-                val ovalAlpha = ((1.08f - dist) / 0.36f).coerceIn(0f, 1f)
-                val px = srcPixels[row + x]
-                val srcA = Color.alpha(px) / 255f
-                val combinedA = ((ovalAlpha * srcA) * 255f).toInt().coerceIn(0, 255)
-                out[row + x] = (combinedA shl 24) or (px and 0x00FFFFFF)
+        val rawPixels = if (target.bitmap !== baseSrc && !target.bitmap.isRecycled) {
+            val scaledRaw = if (target.bitmap.width == w && target.bitmap.height == h) {
+                target.bitmap
+            } else {
+                Bitmap.createScaledBitmap(target.bitmap, w, h, true)
             }
+            val arr = IntArray(w * h)
+            scaledRaw.getPixels(arr, 0, w, 0, 0, w, h)
+            if (scaledRaw !== target.bitmap) scaledRaw.recycle()
+            arr
+        } else {
+            srcPixels
         }
+
+        val out = buildJawlineClippedHeadPixels(
+            srcPixels = srcPixels,
+            rawPixels = rawPixels,
+            w = w,
+            h = h,
+            target = target
+        )
         val built = Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
         cachedFeatheredHead = built
         cachedHeadSourceRef = baseSrc
+        cachedTargetModelRef = target
         return built
     }
 
@@ -286,9 +333,9 @@ class ActorRetargeter {
         val gGain = (dstRgb[1].toFloat() / srcRgb[1].coerceAtLeast(32).toFloat()).coerceIn(0.72f, 1.32f)
         val bGain = (dstRgb[2].toFloat() / srcRgb[2].coerceAtLeast(32).toFloat()).coerceIn(0.72f, 1.32f)
 
-        val rScale = 1f + (rGain - 1f) * 0.55f
-        val gScale = 1f + (gGain - 1f) * 0.55f
-        val bScale = 1f + (bGain - 1f) * 0.55f
+        val rScale = 1f + (rGain - 1f) * 0.68f
+        val gScale = 1f + (gGain - 1f) * 0.68f
+        val bScale = 1f + (bGain - 1f) * 0.68f
 
         val cm = ColorMatrix().apply {
             setScale(rScale, gScale, bScale, 1f)
@@ -296,20 +343,48 @@ class ActorRetargeter {
         return ColorMatrixColorFilter(cm)
     }
 
-    private fun smoothCorrespondences(corr: JointCorrespondences): JointCorrespondences {
-        val prev = smoothedDestAnchors
-        if (prev == null || prev.size != corr.destAnchors.size) {
-            smoothedDestAnchors = corr.destAnchors.toMutableList()
-            return corr
+    private fun holdTransientOccludedPoseJoints(driving: HolisticFrameResult): HolisticFrameResult {
+        val rawPose = driving.poseLandmarks
+        if (rawPose.size < 33) return driving
+        val updated = MutableList(rawPose.size) { idx ->
+            val pt = rawPose[idx]
+            if (pt.visibility >= 0.25f) {
+                heldPoseJoints[idx] = pt to 0
+                pt
+            } else {
+                val cached = heldPoseJoints[idx]
+                if (cached != null && cached.second < 4) {
+                    heldPoseJoints[idx] = cached.first to (cached.second + 1)
+                    cached.first.copy(visibility = 0.28f)
+                } else {
+                    heldPoseJoints.remove(idx)
+                    pt
+                }
+            }
         }
-        val alpha = 0.65f
-        val inv = 1f - alpha
-        val smoothed = corr.destAnchors.mapIndexed { i, pt ->
-            val p = prev[i]
-            PuppetAnchorPoint(p.x * inv + pt.x * alpha, p.y * inv + pt.y * alpha)
+        return driving.copy(poseLandmarks = updated)
+    }
+
+    private fun smoothCorrespondences(corr: JointCorrespondences, timestampMs: Long): JointCorrespondences {
+        val dtSec = if (timestampMs > lastFilterTimestampMs && lastFilterTimestampMs > 0L) {
+            ((timestampMs - lastFilterTimestampMs) / 1000f).coerceIn(0.008f, 0.2f)
+        } else {
+            0.05f
         }
-        smoothedDestAnchors = smoothed.toMutableList()
-        return corr.copy(destAnchors = smoothed)
+        if (timestampMs > 0L) lastFilterTimestampMs = timestampMs
+
+        val smoothedAnchors = anchorStabilizer.filter(corr.destAnchors, timestampMs)
+        val smoothedRoot = PuppetAnchorPoint(
+            x = rootXFilter.filter(corr.drivingRoot.x, dtSec),
+            y = rootYFilter.filter(corr.drivingRoot.y, dtSec)
+        )
+        return corr.copy(
+            destAnchors = smoothedAnchors,
+            drivingRoot = smoothedRoot,
+            uniformScale = scaleFilter.filter(corr.uniformScale, dtSec).coerceIn(0.45f, 2.2f),
+            torsoRollDeltaRad = torsoRollFilter.filter(corr.torsoRollDeltaRad, dtSec),
+            headRollDeltaRad = headRollFilter.filter(corr.headRollDeltaRad, dtSec)
+        )
     }
 
     private fun drawGroundingShadow(
@@ -391,8 +466,8 @@ class ActorRetargeter {
             canvasHeight: Float
         ): JointCorrespondences {
             val pose = driving.poseLandmarks
-            fun drvPose(idx: Int): PuppetAnchorPoint? =
-                pose.getOrNull(idx)?.takeIf { it.visibility > 0.3f }?.let { pt ->
+            fun drvPose(idx: Int, minVis: Float = 0.25f): PuppetAnchorPoint? =
+                pose.getOrNull(idx)?.takeIf { it.visibility > minVis }?.let { pt ->
                     PuppetAnchorPoint(
                         mapNormToCanvasNormX(pt.x, driving.imageWidth, driving.imageHeight, canvasWidth, canvasHeight),
                         mapNormToCanvasNormY(pt.y, driving.imageWidth, driving.imageHeight, canvasWidth, canvasHeight)
@@ -449,12 +524,37 @@ class ActorRetargeter {
             } ?: drvPose(0)
             addPair(target.faceCenter, dNose)
 
-            addPair(target.leftShoulder, dLs)
-            addPair(target.rightShoulder, dRs)
-            addPair(target.leftElbow, drvPose(13))
-            addPair(target.rightElbow, drvPose(14))
-            addPair(target.leftWrist, drvPose(15))
-            addPair(target.rightWrist, drvPose(16))
+            val faceCanvasX = dNose?.x ?: dShoulderMid.x
+            var handLeftWrist: PuppetAnchorPoint? = null
+            var handRightWrist: PuppetAnchorPoint? = null
+            for (hand in driving.hands) {
+                val wristPt = hand.landmarks.firstOrNull() ?: hand.landmarks.getOrNull(9) ?: continue
+                val mapped = PuppetAnchorPoint(
+                    mapNormToCanvasNormX(wristPt.x, driving.imageWidth, driving.imageHeight, canvasWidth, canvasHeight),
+                    mapNormToCanvasNormY(wristPt.y, driving.imageWidth, driving.imageHeight, canvasWidth, canvasHeight)
+                )
+                if (mapped.x >= faceCanvasX) {
+                    if (handLeftWrist == null) handLeftWrist = mapped
+                } else {
+                    if (handRightWrist == null) handRightWrist = mapped
+                }
+            }
+
+            val tgtLs = target.leftShoulder
+            val tgtRs = target.rightShoulder
+            val tgtLw = target.leftWrist ?: tgtLs?.let {
+                PuppetAnchorPoint((it.x + 0.06f).coerceAtMost(0.92f), (it.y + 0.16f).coerceAtMost(0.90f))
+            }
+            val tgtRw = target.rightWrist ?: tgtRs?.let {
+                PuppetAnchorPoint((it.x - 0.06f).coerceAtLeast(0.08f), (it.y + 0.16f).coerceAtMost(0.90f))
+            }
+
+            addPair(tgtLs, dLs)
+            addPair(tgtRs, dRs)
+            addPair(target.leftElbow, drvPose(13, minVis = 0.20f))
+            addPair(target.rightElbow, drvPose(14, minVis = 0.20f))
+            addPair(tgtLw, drvPose(15, minVis = 0.20f) ?: handLeftWrist)
+            addPair(tgtRw, drvPose(16, minVis = 0.20f) ?: handRightWrist)
             addPair(target.leftHip, drvPose(23))
             addPair(target.rightHip, drvPose(24))
             addPair(target.leftKnee, drvPose(25))
@@ -572,7 +672,7 @@ class ActorRetargeter {
                         }
                     }
 
-                    val blendFactor = (weightSum / (weightSum + 0.25f)).coerceIn(0f, 0.92f)
+                    val blendFactor = (weightSum / (weightSum + 0.18f)).coerceIn(0f, 0.96f)
                     var outNormX = if (weightSum > 0.001f) {
                         val artX = weightedX / weightSum
                         rigidX * (1f - blendFactor) + artX * blendFactor
@@ -598,11 +698,20 @@ class ActorRetargeter {
                         outNormY += (hRotDy + pitchShiftY) * headW
                     }
 
-                    // Facial expression overlay
-                    val cdx = u - target.chin.x
-                    val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.16f)
-                    val jawW = exp((-(cdx * cdx + cdy * cdy) / mouthSigmaSq).toDouble()).toFloat()
-                    outNormY += jawShiftY * jawW
+                    // Facial expression overlay (split upper/lower lip opening cleanly)
+                    if (signal.jawOpen > 0.04f) {
+                        if (v >= target.mouthCenter.y - target.faceHeight * 0.01f) {
+                            val cdx = u - target.mouthCenter.x
+                            val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.11f)
+                            val jawW = exp((-(cdx * cdx + cdy * cdy) / (mouthSigmaSq * 1.15f)).toDouble()).toFloat()
+                            outNormY += jawShiftY * 1.15f * jawW
+                        } else {
+                            val udx = u - target.mouthCenter.x
+                            val udy = v - (target.mouthCenter.y - target.faceHeight * 0.03f)
+                            val upperW = exp((-(udx * udx + udy * udy) / (mouthSigmaSq * 0.45f)).toDouble()).toFloat()
+                            outNormY -= jawShiftY * 0.22f * upperW
+                        }
+                    }
 
                     if (signal.smile > 0.02f) {
                         val mlDx = u - target.mouthLeft.x
@@ -703,5 +812,174 @@ class ActorRetargeter {
         ): Float = mapNormToCanvasNormY(normY, srcW, srcH, canvasW, canvasHeightFallback(canvasW, canvasH)) * canvasH
 
         private fun canvasHeightFallback(w: Float, h: Float): Float = h.coerceAtLeast(1f)
+
+        /**
+         * Clips a head cutout strictly to the target face jawline contour + hair crown,
+         * preventing neck armor, shirt collars, and outer portrait backgrounds from leaking.
+         */
+        fun buildJawlineClippedHeadPixels(
+            srcPixels: IntArray,
+            rawPixels: IntArray,
+            w: Int,
+            h: Int,
+            target: PuppetTargetModel
+        ): IntArray {
+            val out = IntArray(w * h)
+            val contour = target.faceOvalContour
+
+            // Collect periphery background color samples from upper corners/side edges for edge defringing
+            val bgSamples = ArrayList<Int>(24)
+            if (w > 8 && h > 8) {
+                val sampleCols = intArrayOf(2, w / 8, w - 1 - w / 8, w - 3)
+                val sampleRows = intArrayOf(2, h / 10, h / 4)
+                for (sy in sampleRows) {
+                    val ry = sy.coerceIn(0, h - 1)
+                    for (sx in sampleCols) {
+                        val rx = sx.coerceIn(0, w - 1)
+                        val px = rawPixels[ry * w + rx]
+                        val srcMaskA = Color.alpha(srcPixels[ry * w + rx])
+                        if (srcMaskA < 180 || rx < w / 6 || rx > (w * 5) / 6) {
+                            bgSamples.add(px)
+                        }
+                    }
+                }
+            }
+
+            if (contour.size >= 12) {
+                // Rasterize scanline minU/maxU bounds from the exact MediaPipe face oval polygon
+                val rowMinU = FloatArray(h) { Float.POSITIVE_INFINITY }
+                val rowMaxU = FloatArray(h) { Float.NEGATIVE_INFINITY }
+                var minOvalY = 1f
+                var maxOvalY = 0f
+                for (pt in contour) {
+                    if (pt.y < minOvalY) minOvalY = pt.y
+                    if (pt.y > maxOvalY) maxOvalY = pt.y
+                }
+                val n = contour.size
+                for (i in 0 until n) {
+                    val a = contour[i]
+                    val b = contour[(i + 1) % n]
+                    val y0 = (minOf(a.y, b.y) * (h - 1)).toInt().coerceIn(0, h - 1)
+                    val y1 = (maxOf(a.y, b.y) * (h - 1)).toInt().coerceIn(0, h - 1)
+                    for (y in y0..y1) {
+                        val v = y.toFloat() / (h - 1).coerceAtLeast(1).toFloat()
+                        val t = if (abs(b.y - a.y) < 1e-5f) 0.5f else ((v - a.y) / (b.y - a.y)).coerceIn(0f, 1f)
+                        val uCross = a.x + (b.x - a.x) * t
+                        if (uCross < rowMinU[y]) rowMinU[y] = uCross
+                        if (uCross > rowMaxU[y]) rowMaxU[y] = uCross
+                    }
+                }
+
+                val chinCutoffV = maxOf(target.chin.y, maxOvalY) + target.faceHeight * 0.025f
+                val crownTopV = (minOvalY - target.faceHeight * 0.34f).coerceAtLeast(0.01f)
+                val crownCenterV = minOvalY
+                val crownHalfW = (target.faceWidth * 0.62f).coerceIn(0.08f, 0.45f)
+                val featherUV = (target.faceWidth * 0.08f).coerceIn(0.012f, 0.055f)
+                val jawTransitionV = target.faceCenter.y
+
+                for (y in 0 until h) {
+                    val v = y.toFloat() / h.toFloat()
+                    if (v > chinCutoffV || v < crownTopV) continue
+
+                    val row = y * w
+                    val chinFade = if (v > maxOvalY - target.faceHeight * 0.02f) {
+                        ((chinCutoffV - v) / (target.faceHeight * 0.045f).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                    } else 1f
+
+                    val hasPolyRow = rowMinU[y].isFinite() && rowMaxU[y].isFinite()
+                    val crownT = if (v < crownCenterV) {
+                        val dv = ((crownCenterV - v) / (crownCenterV - crownTopV).coerceAtLeast(0.02f)).coerceIn(0f, 1f)
+                        kotlin.math.sqrt((1f - dv * dv).coerceAtLeast(0f))
+                    } else 1f
+
+                    val leftBound = if (hasPolyRow) {
+                        val extraSide = if (v < jawTransitionV) target.faceWidth * 0.08f else target.faceWidth * 0.02f
+                        rowMinU[y] - extraSide
+                    } else {
+                        target.faceCenter.x - crownHalfW * crownT
+                    }
+                    val rightBound = if (hasPolyRow) {
+                        val extraSide = if (v < jawTransitionV) target.faceWidth * 0.08f else target.faceWidth * 0.02f
+                        rowMaxU[y] + extraSide
+                    } else {
+                        target.faceCenter.x + crownHalfW * crownT
+                    }
+                    val isUpperHairBand = v < crownCenterV + target.faceHeight * 0.14f
+
+                    for (x in 0 until w) {
+                        val u = x.toFloat() / w.toFloat()
+                        val distOutside = maxOf(leftBound - u, u - rightBound, 0f)
+                        val sideAlpha = (1f - distOutside / featherUV).coerceIn(0f, 1f)
+                        if (sideAlpha <= 0f) continue
+
+                        val px = srcPixels[row + x]
+                        val srcA = Color.alpha(px) / 255f
+                        val insideCoreFace = hasPolyRow && u >= rowMinU[y] + 0.01f && u <= rowMaxU[y] - 0.01f && v <= maxOvalY - 0.01f
+
+                        var effectiveMaskA = if (insideCoreFace) {
+                            1f
+                        } else {
+                            // Suppress ambient portrait background halo in hair & outer cheek band
+                            var defringe = 1f
+                            if (bgSamples.isNotEmpty() && (isUpperHairBand || distOutside > 0f || srcA < 0.96f)) {
+                                val r = Color.red(px)
+                                val g = Color.green(px)
+                                val b = Color.blue(px)
+                                var minDistSq = Int.MAX_VALUE
+                                for (bg in bgSamples) {
+                                    val dr = r - Color.red(bg)
+                                    val dg = g - Color.green(bg)
+                                    val db = b - Color.blue(bg)
+                                    val dSq = dr * dr + dg * dg + db * db
+                                    if (dSq < minDistSq) minDistSq = dSq
+                                }
+                                if (minDistSq < 2800) {
+                                    defringe = (minDistSq / 2800f).coerceIn(0f, 1f)
+                                }
+                            }
+                            srcA * defringe
+                        }
+
+                        val combined = (sideAlpha * chinFade * effectiveMaskA * 255f).toInt().coerceIn(0, 255)
+                        if (combined > 4) {
+                            out[row + x] = (combined shl 24) or (px and 0x00FFFFFF)
+                        }
+                    }
+                }
+                return out
+            }
+
+            // Tight fallback oval clamped strictly at chin line (no chest/collar bleed)
+            val cx = target.faceCenter.x
+            val cy = target.faceCenter.y - target.faceHeight * 0.10f
+            val rx = (target.faceWidth * 0.68f).coerceIn(0.14f, 0.42f)
+            val ry = (target.faceHeight * 0.68f).coerceIn(0.16f, 0.44f)
+            val chinHardCut = target.chin.y + target.faceHeight * 0.03f
+
+            for (y in 0 until h) {
+                val v = y.toFloat() / h.toFloat()
+                if (v > chinHardCut) continue
+                val ny = (v - cy) / ry
+                val nySq = ny * ny
+                val chinFade = if (v > target.chin.y - target.faceHeight * 0.03f) {
+                    ((chinHardCut - v) / (target.faceHeight * 0.06f).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                } else 1f
+                val row = y * w
+                for (x in 0 until w) {
+                    val u = x.toFloat() / w.toFloat()
+                    val nx = (u - cx) / rx
+                    val dist = kotlin.math.sqrt(nx * nx + nySq)
+                    val ovalAlpha = ((1.02f - dist) / 0.28f).coerceIn(0f, 1f)
+                    if (ovalAlpha <= 0f) continue
+                    val px = srcPixels[row + x]
+                    val srcA = Color.alpha(px) / 255f
+                    val combinedA = ((ovalAlpha * chinFade * srcA) * 255f).toInt().coerceIn(0, 255)
+                    if (combinedA > 4) {
+                        out[row + x] = (combinedA shl 24) or (px and 0x00FFFFFF)
+                    }
+                }
+            }
+            return out
+        }
     }
 }

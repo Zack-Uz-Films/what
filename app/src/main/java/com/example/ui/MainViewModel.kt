@@ -203,7 +203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             liveWarper.extractDriveSignal(
                 drivingFrame = result,
                 target = currentPuppet,
-                smoothingAlpha = 0.50f
+                smoothingAlpha = 0.86f
             )
         } else {
             _liveState.value.livePuppetSignal
