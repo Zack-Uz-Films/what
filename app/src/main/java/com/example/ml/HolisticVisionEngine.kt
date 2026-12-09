@@ -188,7 +188,8 @@ class HolisticVisionEngine(
         bitmap: Bitmap,
         mode: TrackingMode,
         preset: SpeedPreset = SpeedPreset.ACCURATE,
-        enableSegmentation: Boolean = false
+        enableSegmentation: Boolean = false,
+        erodeForegroundEdges: Boolean = false
     ): HolisticFrameResult {
         return runInference(
             bitmap = bitmap,
@@ -197,7 +198,8 @@ class HolisticVisionEngine(
             preset = preset,
             isMirrored = false,
             isStaticImage = true,
-            enableSegmentation = enableSegmentation
+            enableSegmentation = enableSegmentation,
+            erodeForegroundEdges = erodeForegroundEdges
         )
     }
 
@@ -208,7 +210,8 @@ class HolisticVisionEngine(
         preset: SpeedPreset,
         isMirrored: Boolean,
         isStaticImage: Boolean,
-        enableSegmentation: Boolean
+        enableSegmentation: Boolean,
+        erodeForegroundEdges: Boolean = false
     ): HolisticFrameResult {
         ensureInitialized(mode, preset, enableSegmentation)
         val startMs = SystemClock.elapsedRealtime()
@@ -304,7 +307,7 @@ class HolisticVisionEngine(
             if (enableSegmentation) {
                 val maskImg = poseResult.segmentationMasks().orElse(null)?.firstOrNull()
                 if (maskImg != null) {
-                    foregroundCutout = buildForegroundCutout(bitmap, maskImg, isMirrored)
+                    foregroundCutout = buildForegroundCutout(bitmap, maskImg, isMirrored, erodeForegroundEdges)
                 }
             }
         }
@@ -396,7 +399,8 @@ class HolisticVisionEngine(
     private fun buildForegroundCutout(
         source: Bitmap,
         maskImg: MPImage,
-        isMirrored: Boolean
+        isMirrored: Boolean,
+        erodeEdges: Boolean
     ): Bitmap? {
         return runCatching {
             val mw = maskImg.width
@@ -413,15 +417,47 @@ class HolisticVisionEngine(
 
             val floatBuf = ByteBufferExtractor.extract(maskImg).asFloatBuffer()
             floatBuf.rewind()
+            val alphaGrid = FloatArray(mw * mh)
+            val lowThreshold = if (erodeEdges) 0.42f else 0.30f
+            val span = if (erodeEdges) 0.28f else 0.32f
+            for (i in 0 until mw * mh) {
+                val conf = floatBuf.get(i)
+                alphaGrid[i] = ((conf - lowThreshold) / span).coerceIn(0f, 1f)
+            }
+
+            // Erode boundary by 1px when cutting static actor photo so original room/wall halo never leaks
+            val finalAlpha = if (erodeEdges && mw > 4 && mh > 4) {
+                val eroded = FloatArray(mw * mh)
+                for (y in 0 until mh) {
+                    val row = y * mw
+                    val yUp = (y - 1).coerceAtLeast(0) * mw
+                    val yDn = (y + 1).coerceAtMost(mh - 1) * mw
+                    for (x in 0 until mw) {
+                        val xL = (x - 1).coerceAtLeast(0)
+                        val xR = (x + 1).coerceAtMost(mw - 1)
+                        val minNeighbor = minOf(
+                            alphaGrid[row + x],
+                            alphaGrid[yUp + x],
+                            alphaGrid[yDn + x],
+                            alphaGrid[row + xL],
+                            alphaGrid[row + xR]
+                        )
+                        eroded[row + x] = minNeighbor * 0.7f + alphaGrid[row + x] * 0.3f
+                    }
+                }
+                eroded
+            } else {
+                alphaGrid
+            }
+
             val outPixels = IntArray(mw * mh)
             for (y in 0 until mh) {
                 val rowOffset = y * mw
                 for (x in 0 until mw) {
-                    val conf = floatBuf.get(rowOffset + x)
-                    val alphaNorm = ((conf - 0.30f) / 0.32f).coerceIn(0f, 1f)
+                    val alphaNorm = finalAlpha[rowOffset + x]
                     val dstX = if (isMirrored) (mw - 1 - x) else x
                     val dstIdx = rowOffset + dstX
-                    if (alphaNorm <= 0.02f) {
+                    if (alphaNorm <= 0.03f) {
                         outPixels[dstIdx] = 0
                     } else {
                         val rgb = srcPixels[rowOffset + x] and 0x00FFFFFF

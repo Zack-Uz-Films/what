@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -62,6 +63,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,15 +83,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.remote.DefaultTrendCatalog
 import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.ArEffectType
+import com.example.domain.model.CinemaCameraEffect
+import com.example.domain.model.FilmLutFilter
 import com.example.domain.model.PresetAvatar
 import com.example.domain.model.ReelsTemplate
 import com.example.domain.model.SpeedPreset
+import com.example.domain.model.VoiceFilterEffect
+import com.example.ui.CloudPresetsUiState
+import com.example.ui.CloudStudioViewModel
 import com.example.ui.MainViewModel
 import com.example.ui.TransferJobState
-import com.example.ui.drawableRes
+import com.example.ui.components.CloudTrendsAndPresetsSection
 import com.example.ui.components.ProUpgradeSheet
+import com.example.ui.components.SaveCloudPresetDialog
+import com.example.ui.components.VideoTrimmerCard
+import com.example.ui.drawableRes
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.ElectricCyan
@@ -104,6 +117,8 @@ import kotlin.math.roundToInt
 @Composable
 fun VideoTransferScreen(
     viewModel: MainViewModel,
+    cloudViewModel: CloudStudioViewModel? = null,
+    onSignOut: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -111,6 +126,21 @@ fun VideoTransferScreen(
     val state by viewModel.transferState.collectAsStateWithLifecycle()
     val liveState by viewModel.liveState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
+    val trends = if (cloudViewModel != null) {
+        cloudViewModel.trendTemplates.collectAsStateWithLifecycle().value
+    } else {
+        DefaultTrendCatalog.curatedTrends
+    }
+    val userPresetsState = if (cloudViewModel != null) {
+        cloudViewModel.userPresetsState.collectAsStateWithLifecycle().value
+    } else {
+        CloudPresetsUiState.Loading
+    }
+    val isSavingPreset = if (cloudViewModel != null) {
+        cloudViewModel.isSavingPreset.collectAsStateWithLifecycle().value
+    } else false
+    var showSavePresetDialog by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -136,6 +166,29 @@ fun VideoTransferScreen(
         )
     }
 
+    if (showSavePresetDialog && cloudViewModel != null) {
+        SaveCloudPresetDialog(
+            onDismiss = { showSavePresetDialog = false },
+            onConfirmSave = { title ->
+                showSavePresetDialog = false
+                cloudViewModel.savePreset(
+                    title = title,
+                    subtitle = "${state.cameraFx.label} • ${state.filmLut.label}",
+                    replaceMode = state.replaceMode,
+                    cameraFx = state.cameraFx,
+                    filmLut = state.filmLut,
+                    voiceFx = state.voiceFx,
+                    arEffect = state.selectedArEffect,
+                    templateMode = state.selectedTemplate,
+                    motionBlurTrail = state.motionBlurTrail,
+                    export1080p = state.export1080p
+                ) { _, message ->
+                    onShowMessage(message)
+                }
+            }
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -151,7 +204,7 @@ fun VideoTransferScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header + PRO Badge
+            // Header + PRO Badge + Sign-Out
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -171,32 +224,57 @@ fun VideoTransferScreen(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = if (prefs.isProUnlocked) AmberGold else SlateElevated,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, AmberGold),
-                    modifier = Modifier
-                        .testTag("transfer_pro_button")
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(50))
-                        .clickable { viewModel.openProSheet() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    Surface(
+                        color = if (prefs.isProUnlocked) AmberGold else SlateElevated,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, AmberGold),
+                        modifier = Modifier
+                            .testTag("transfer_pro_button")
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable { viewModel.openProSheet() }
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WorkspacePremium,
-                            contentDescription = "MotionScan PRO",
-                            tint = if (prefs.isProUnlocked) ObsidianBg else AmberGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (prefs.isProUnlocked) "PRO FAOL" else "PRO",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (prefs.isProUnlocked) ObsidianBg else AmberGold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "MotionScan PRO",
+                                tint = if (prefs.isProUnlocked) ObsidianBg else AmberGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (prefs.isProUnlocked) "PRO" else "MAX",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (prefs.isProUnlocked) ObsidianBg else AmberGold
+                            )
+                        }
+                    }
+
+                    if (onSignOut != null) {
+                        Surface(
+                            color = SlateElevated,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SlateBorder),
+                            modifier = Modifier
+                                .testTag("sign_out_button")
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSignOut() }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Logout,
+                                contentDescription = "Hisobdan chiqish",
+                                tint = TextSecondary,
+                                modifier = Modifier.padding(10.dp).size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -386,6 +464,37 @@ fun VideoTransferScreen(
                 }
             }
 
+            // Video Trimmer Card (visible once video selected)
+            if (state.drivingVideoUri != null) {
+                VideoTrimmerCard(
+                    videoDurationMs = state.videoDurationMs,
+                    trimStartMs = state.trimStartMs,
+                    trimEndMs = state.trimEndMs,
+                    onRangeChange = viewModel::setVideoTrimRange
+                )
+            }
+
+            // Cloud Trend Templates & Synced User Studio Presets
+            if (cloudViewModel != null) {
+                CloudTrendsAndPresetsSection(
+                    trends = trends,
+                    userPresetsState = userPresetsState,
+                    isSavingPreset = isSavingPreset,
+                    onApplyTrend = { trend ->
+                        viewModel.applyCloudPreset(trend.toStudioPresetPreview())
+                        onShowMessage("Trend qo'llandi: ${trend.title}")
+                    },
+                    onApplyUserPreset = { preset ->
+                        viewModel.applyCloudPreset(preset)
+                        onShowMessage("Retsept yuklandi: ${preset.title}")
+                    },
+                    onDeleteUserPreset = { id ->
+                        cloudViewModel.deletePreset(id, onShowMessage)
+                    },
+                    onOpenSaveDialog = { showSavePresetDialog = true }
+                )
+            }
+
             // Reels Templates, AR Effects, Audio & Speed Settings
             Surface(
                 color = SlateSurface,
@@ -520,6 +629,147 @@ fun VideoTransferScreen(
                         }
                     }
 
+                    // Cinema Camera FX Strip
+                    Text(
+                        text = "Kino Kamera FX",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CinemaCameraEffect.entries.forEach { cam ->
+                            val selected = state.cameraFx == cam
+                            Surface(
+                                color = if (selected) ElectricCyan else SlateElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, if (selected) ElectricCyan else SlateBorder),
+                                modifier = Modifier
+                                    .testTag("camera_fx_${cam.name.lowercase()}")
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { viewModel.setCinemaCameraEffect(cam) }
+                            ) {
+                                Text(
+                                    text = cam.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Film Color LUT Strip
+                    Text(
+                        text = "Kino Rang (LUT)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilmLutFilter.entries.forEach { lut ->
+                            val selected = state.filmLut == lut
+                            Surface(
+                                color = if (selected) AmberGold else SlateElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, if (selected) AmberGold else SlateBorder),
+                                modifier = Modifier
+                                    .testTag("film_lut_${lut.name.lowercase()}")
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { viewModel.setFilmLutFilter(lut) }
+                            ) {
+                                Text(
+                                    text = lut.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Voice DSP FX Strip (when audio enabled)
+                    if (state.preserveAudio) {
+                        Text(
+                            text = "Cinema Ovoz FX",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VoiceFilterEffect.entries.forEach { vfx ->
+                                val selected = state.voiceFx == vfx
+                                Surface(
+                                    color = if (selected) EmeraldMint else SlateElevated,
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, if (selected) EmeraldMint else SlateBorder),
+                                    modifier = Modifier
+                                        .testTag("voice_fx_${vfx.name.lowercase()}")
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { viewModel.setVoiceFilterEffect(vfx) }
+                                ) {
+                                    Text(
+                                        text = vfx.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Motion Blur Trail & 720x1280 HD Toggles
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Kino Harakat Izi (Motion Blur)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                        Switch(
+                            checked = state.motionBlurTrail,
+                            onCheckedChange = { viewModel.toggleMotionBlurTrail() },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = ElectricCyan),
+                            modifier = Modifier.testTag("transfer_blur_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Yuqori aniqlik (720×1280 HD Eksport)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = state.export1080p,
+                            onCheckedChange = { viewModel.toggleExport1080p() },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = AmberGold),
+                            modifier = Modifier.testTag("transfer_hd_switch")
+                        )
+                    }
+
                     // Preserve Video Scene Background Toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -588,7 +838,7 @@ fun VideoTransferScreen(
                         )
                     }
 
-                    if (!state.selectedTemplate.splitDuet) {
+                    if (!state.selectedTemplate.splitDuet && !state.selectedTemplate.beforeAfterWipe) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -613,7 +863,7 @@ fun VideoTransferScreen(
                         text = if (prefs.isProUnlocked) {
                             "PRO rejimi: Suv belgisiz toza eksport faol"
                         } else {
-                            "Bepul rejim: 'MotionScan • AI' suv belgisi bilan (PRO da o'chiriladi)"
+                            "Bepul rejim: 'MotionScan • MAX' suv belgisi bilan (PRO da o'chiriladi)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (prefs.isProUnlocked) EmeraldMint else AmberGold

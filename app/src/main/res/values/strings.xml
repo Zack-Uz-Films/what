@@ -18,10 +18,10 @@
     <string name="empty_history_title">Hali saqlangan tahlillar yo\'q</string>
     <string name="empty_history_desc">Kamera yoki Rasm tahlili bo\'limida holatni saqlang — barcha burchaklar, kaft shakllari va harakat tezligi shu yerda jamlanadi.</string>
     <string name="clear_history">Tarixni tozalash</string>
-    <string name="video_studio_title">Video + Rasm Studiyasi</string>
-    <string name="video_studio_subtitle">Videodagi shaxs o\'rniga rasmdagi shaxsni xuddi o\'sha sahnada va harakatlarda almashtiring.</string>
+    <string name="video_studio_title">Video + Rasm MAX</string>
+    <string name="video_studio_subtitle">Shaxs almashtirish, kino kamera FX, rang filtrlari, ovoz DSP va bulutli trendlar.</string>
     <string name="pick_target_person">Shaxs rasmi</string>
     <string name="pick_driving_video">Harakat videosi</string>
-    <string name="start_motion_transfer">Shaxsni Almashtirish va MP4</string>
+    <string name="start_motion_transfer">MAX Eksport (MP4)</string>
     <string name="live_puppet_pick">Rasmni jonlantirish</string>
 </resources>

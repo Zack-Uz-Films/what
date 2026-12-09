@@ -9,9 +9,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CleanPlateBuilderTest {
 
     @Test
@@ -52,5 +54,39 @@ class CleanPlateBuilderTest {
             it.personCutoutMask?.recycle()
         }
         plate.recycle()
+    }
+
+    @Test
+    fun `eraseOriginalHeadRegion paints clean surrounding color over original head position`() {
+        val bmp = Bitmap.createBitmap(100, 160, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.BLUE)
+        }
+        val out = Bitmap.createBitmap(100, 160, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.RED)
+        }
+        val canvas = android.graphics.Canvas(out)
+        val pose = MutableList(33) { com.example.domain.model.Point3D(0.5f, 0.5f, 0f, 0.9f) }
+        pose[0] = com.example.domain.model.Point3D(0.5f, 0.30f, 0f, 0.99f)
+        val frame = com.example.domain.model.HolisticFrameResult(
+            timestampMs = 1L,
+            imageWidth = 100,
+            imageHeight = 160,
+            isMirrored = false,
+            poseLandmarks = pose
+        )
+
+        CleanPlateBuilder.eraseOriginalHeadRegion(
+            canvas = canvas,
+            canvasWidth = 100f,
+            canvasHeight = 160f,
+            drivingFrame = frame,
+            drivingBitmap = bmp,
+            cleanPlate = null,
+            paint = android.graphics.Paint()
+        )
+        val erasedCenterPx = out.getPixel(50, 48)
+        assertTrue("Expected blue surrounding scene painted over red head", Color.blue(erasedCenterPx) > 150)
+        bmp.recycle()
+        out.recycle()
     }
 }

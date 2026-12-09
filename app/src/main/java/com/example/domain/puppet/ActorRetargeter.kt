@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -14,12 +13,12 @@ import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.Point3D
 import com.example.media.CleanPlateBuilder
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 
 data class JointCorrespondences(
@@ -29,15 +28,15 @@ data class JointCorrespondences(
     val drivingRoot: PuppetAnchorPoint,
     val uniformScale: Float,
     val torsoRollDeltaRad: Float,
+    val headRollDeltaRad: Float,
     val shadowCenter: PuppetAnchorPoint,
     val shadowWidthNorm: Float
 )
 
 /**
  * Replaces the actor inside a driving video with the person from a target photo.
- * Supports:
- * - FULL_PERSON: uses segmented person cutout + 14-joint RBF articulated 32x32 mesh retargeting
- * - HEAD_FACE_SWAP: feathered portrait head cutout + blendshape expressions + tone matching onto the video actor's body
+ * - Sorted left/right eye roll calculation prevents +-180 deg flips when landmarks reverse on X.
+ * - Independent Neck-Head 3D pivot (yaw, pitch, roll) makes head turns/nods follow the driving video cleanly.
  */
 class ActorRetargeter {
 
@@ -166,42 +165,47 @@ class ActorRetargeter {
         val drvImgW = drivingFrame.imageWidth.coerceAtLeast(1).toFloat()
         val drvImgH = drivingFrame.imageHeight.coerceAtLeast(1).toFloat()
         val cropScale = max(canvasWidth / drvImgW, canvasHeight / drvImgH)
-        val drivingFacePxW = drivingFaceW * drvImgW * cropScale * 1.08f
+        val drivingFacePxW = drivingFaceW * drvImgW * cropScale * 1.14f
         val targetFacePxInHead = (target.faceWidth * headCutout.width.toFloat()).coerceAtLeast(12f)
-        val headPxScale = (drivingFacePxW / targetFacePxInHead).coerceIn(0.25f, 4.0f)
+        val headPxScale = (drivingFacePxW / targetFacePxInHead).coerceIn(0.25f, 4.2f)
 
+        // Sorted eyes prevent +-180 deg atan2 wrap-around bugs
         val drivingRollDeg = if (dLeftEye != null && dRightEye != null) {
-            Math.toDegrees(atan2((dRightEye.y - dLeftEye.y).toDouble(), (dRightEye.x - dLeftEye.x).toDouble())).toFloat()
+            computeSortedEyeRollDeg(dLeftEye.x, dLeftEye.y, dRightEye.x, dRightEye.y)
         } else {
-            drivingFrame.face?.headRollDegrees ?: 0f
+            (drivingFrame.face?.headRollDegrees ?: 0f).coerceIn(-45f, 45f)
         }
-        val targetEyeRollDeg = Math.toDegrees(
-            atan2(
-                (target.rightEye.y - target.leftEye.y).toDouble(),
-                (target.rightEye.x - target.leftEye.x).toDouble()
-            )
-        ).toFloat()
-        val rollDelta = (drivingRollDeg - targetEyeRollDeg).coerceIn(-45f, 45f)
+        val targetEyeRollDeg = computeSortedEyeRollDeg(
+            target.leftEye.x,
+            target.leftEye.y,
+            target.rightEye.x,
+            target.rightEye.y
+        )
+        val rollDelta = (drivingRollDeg - targetEyeRollDeg).coerceIn(-42f, 42f)
 
         val dstW = headCutout.width.toFloat() * headPxScale
         val dstH = headCutout.height.toFloat() * headPxScale
 
-        // Position so target.faceCenter lands right over drivingNose in canvas space
         val srcFacePxX = target.faceCenter.x * dstW
         val srcFacePxY = target.faceCenter.y * dstH
         val dstFacePxX = mapNormToCanvasX(drivingNose.x, drivingFrame.imageWidth, drivingFrame.imageHeight, canvasWidth, canvasHeight)
         val dstFacePxY = mapNormToCanvasY(drivingNose.y, drivingFrame.imageWidth, drivingFrame.imageHeight, canvasWidth, canvasHeight)
 
-        // Deform face expressions (jaw, smile, blink, brows) in local head space first
+        // Include natural 3D yaw + pitch offset while Canvas handles 2D roll pivot
         val rect = RectF(0f, 0f, dstW, dstH)
         val localVerts = buildExpressionOnlyMesh(rect, target, signal)
 
+        val yawRad = Math.toRadians(signal.yawDeltaDeg.toDouble()).toFloat()
+        val yawScaleX = (1f - abs(sin(yawRad)) * 0.14f).coerceIn(0.78f, 1.04f)
+        val yawShiftPx = -sin(yawRad) * drivingFacePxW * 0.08f
+        val pitchShiftPx = sin(Math.toRadians(signal.pitchDeltaDeg.toDouble())).toFloat() * drivingFacePxW * 0.08f
+
         canvas.save()
-        canvas.translate(dstFacePxX, dstFacePxY)
+        canvas.translate(dstFacePxX + yawShiftPx, dstFacePxY + pitchShiftPx)
         canvas.rotate(rollDelta)
+        canvas.scale(yawScaleX, 1f)
         canvas.translate(-srcFacePxX, -srcFacePxY)
 
-        // Subtle shadow behind jawline for realism
         val jawShadowRadius = (drivingFacePxW * 0.65f).coerceAtLeast(12f)
         shadowPaint.shader = RadialGradient(
             srcFacePxX,
@@ -241,9 +245,9 @@ class ActorRetargeter {
         baseSrc.getPixels(srcPixels, 0, w, 0, 0, w, h)
 
         val cx = target.faceCenter.x
-        val cy = target.faceCenter.y - target.faceHeight * 0.04f
-        val rx = (target.faceWidth * 0.85f).coerceIn(0.14f, 0.48f)
-        val ry = (target.faceHeight * 0.92f).coerceIn(0.18f, 0.54f)
+        val cy = target.faceCenter.y - target.faceHeight * 0.06f
+        val rx = (target.faceWidth * 0.96f).coerceIn(0.16f, 0.50f)
+        val ry = (target.faceHeight * 1.05f).coerceIn(0.20f, 0.56f)
 
         val out = IntArray(w * h)
         for (y in 0 until h) {
@@ -255,7 +259,7 @@ class ActorRetargeter {
                 val u = x.toFloat() / w.toFloat()
                 val nx = (u - cx) / rx
                 val dist = kotlin.math.sqrt(nx * nx + nySq)
-                val ovalAlpha = ((1.05f - dist) / 0.34f).coerceIn(0f, 1f)
+                val ovalAlpha = ((1.08f - dist) / 0.36f).coerceIn(0f, 1f)
                 val px = srcPixels[row + x]
                 val srcA = Color.alpha(px) / 255f
                 val combinedA = ((ovalAlpha * srcA) * 255f).toInt().coerceIn(0, 255)
@@ -282,7 +286,6 @@ class ActorRetargeter {
         val gGain = (dstRgb[1].toFloat() / srcRgb[1].coerceAtLeast(32).toFloat()).coerceIn(0.72f, 1.32f)
         val bGain = (dstRgb[2].toFloat() / srcRgb[2].coerceAtLeast(32).toFloat()).coerceIn(0.72f, 1.32f)
 
-        // Blend 55% toward driving scene lighting so identity colors stay authentic
         val rScale = 1f + (rGain - 1f) * 0.55f
         val gScale = 1f + (gGain - 1f) * 0.55f
         val bScale = 1f + (bGain - 1f) * 0.55f
@@ -299,7 +302,7 @@ class ActorRetargeter {
             smoothedDestAnchors = corr.destAnchors.toMutableList()
             return corr
         }
-        val alpha = 0.62f
+        val alpha = 0.65f
         val inv = 1f - alpha
         val smoothed = corr.destAnchors.mapIndexed { i, pt ->
             val p = prev[i]
@@ -341,6 +344,26 @@ class ActorRetargeter {
         const val RET_COLS = 28
         const val RET_ROWS = 28
 
+        /**
+         * Computes roll angle in degrees using horizontally sorted eye landmarks (`minX -> maxX`),
+         * preventing +-180 deg flips when anatomical indices reverse horizontally.
+         */
+        fun computeSortedEyeRollDeg(
+            eyeAx: Float,
+            eyeAy: Float,
+            eyeBx: Float,
+            eyeBy: Float
+        ): Float {
+            val (lx, ly, rx, ry) = if (eyeAx <= eyeBx) {
+                floatArrayOf(eyeAx, eyeAy, eyeBx, eyeBy)
+            } else {
+                floatArrayOf(eyeBx, eyeBy, eyeAx, eyeAy)
+            }
+            val dx = (rx - lx).coerceAtLeast(1e-4f)
+            val dy = ry - ly
+            return Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat().coerceIn(-60f, 60f)
+        }
+
         fun resolveEffectiveMode(
             requested: ActorReplaceMode,
             target: PuppetTargetModel,
@@ -379,7 +402,6 @@ class ActorRetargeter {
             val srcAnchors = mutableListOf<PuppetAnchorPoint>()
             val dstAnchors = mutableListOf<PuppetAnchorPoint>()
 
-            // Compute global root & scale between target skeleton and driving skeleton
             val tShoulderMid = if (target.leftShoulder != null && target.rightShoulder != null) {
                 PuppetAnchorPoint(
                     (target.leftShoulder.x + target.rightShoulder.x) * 0.5f,
@@ -419,7 +441,6 @@ class ActorRetargeter {
                 }
             }
 
-            // Head nose anchor
             val dNose = driving.face?.landmarks?.getOrNull(1)?.let { pt ->
                 PuppetAnchorPoint(
                     mapNormToCanvasNormX(pt.x, driving.imageWidth, driving.imageHeight, canvasWidth, canvasHeight),
@@ -428,7 +449,6 @@ class ActorRetargeter {
             } ?: drvPose(0)
             addPair(target.faceCenter, dNose)
 
-            // Torso & limbs
             addPair(target.leftShoulder, dLs)
             addPair(target.rightShoulder, dRs)
             addPair(target.leftElbow, drvPose(13))
@@ -442,19 +462,29 @@ class ActorRetargeter {
             addPair(target.leftAnkle, drvPose(27))
             addPair(target.rightAnkle, drvPose(28))
 
-            // Ensure at least root anchor so mesh stays anchored even if joints partially occluded
             if (srcAnchors.isEmpty()) {
                 srcAnchors.add(tShoulderMid)
                 dstAnchors.add(dShoulderMid)
             }
 
-            val rollDeltaRad = if (dLs != null && dRs != null && target.leftShoulder != null && target.rightShoulder != null) {
-                val dAng = atan2((dRs.y - dLs.y).toDouble(), (dRs.x - dLs.x).toDouble())
-                val tAng = atan2((target.rightShoulder.y - target.leftShoulder.y).toDouble(), (target.rightShoulder.x - target.leftShoulder.x).toDouble())
-                (dAng - tAng).toFloat().coerceIn(-0.9f, 0.9f)
+            val torsoRollDeltaRad = if (dLs != null && dRs != null && target.leftShoulder != null && target.rightShoulder != null) {
+                val dDeg = computeSortedEyeRollDeg(dLs.x, dLs.y, dRs.x, dRs.y)
+                val tDeg = computeSortedEyeRollDeg(target.leftShoulder.x, target.leftShoulder.y, target.rightShoulder.x, target.rightShoulder.y)
+                Math.toRadians((dDeg - tDeg).coerceIn(-45f, 45f).toDouble()).toFloat()
             } else {
                 0f
             }
+
+            val dEyeA = driving.face?.landmarks?.getOrNull(159) ?: driving.poseLandmarks.getOrNull(2)
+            val dEyeB = driving.face?.landmarks?.getOrNull(386) ?: driving.poseLandmarks.getOrNull(5)
+            val headRollDeltaDeg = if (dEyeA != null && dEyeB != null) {
+                val drvHeadDeg = computeSortedEyeRollDeg(dEyeA.x, dEyeA.y, dEyeB.x, dEyeB.y)
+                val tgtHeadDeg = computeSortedEyeRollDeg(target.leftEye.x, target.leftEye.y, target.rightEye.x, target.rightEye.y)
+                (drvHeadDeg - tgtHeadDeg).coerceIn(-45f, 45f)
+            } else {
+                Math.toDegrees(torsoRollDeltaRad.toDouble()).toFloat()
+            }
+            val headRollDeltaRad = Math.toRadians(headRollDeltaDeg.toDouble()).toFloat()
 
             val dLa = drvPose(27) ?: drvPose(25) ?: drvPose(23)
             val dRa = drvPose(28) ?: drvPose(26) ?: drvPose(24)
@@ -470,7 +500,8 @@ class ActorRetargeter {
                 targetRoot = tShoulderMid,
                 drivingRoot = dShoulderMid,
                 uniformScale = scale,
-                torsoRollDeltaRad = rollDeltaRad,
+                torsoRollDeltaRad = torsoRollDeltaRad,
+                headRollDeltaRad = headRollDeltaRad,
                 shadowCenter = shadowCenter,
                 shadowWidthNorm = drivingShoulderSpan
             )
@@ -489,6 +520,17 @@ class ActorRetargeter {
             val cosR = cos(corr.torsoRollDeltaRad)
             val sinR = sin(corr.torsoRollDeltaRad)
 
+            // Independent Head-Neck 3D orientation parameters around target.faceCenter
+            val headRelRollRad = (corr.headRollDeltaRad - corr.torsoRollDeltaRad).coerceIn(-0.75f, 0.75f)
+            val cosH = cos(headRelRollRad)
+            val sinH = sin(headRelRollRad)
+            val yawRad = Math.toRadians(signal.yawDeltaDeg.toDouble()).toFloat()
+            val pitchRad = Math.toRadians(signal.pitchDeltaDeg.toDouble()).toFloat()
+            val headRadius = max(target.faceWidth, target.faceHeight) * 1.15f
+            val headSigmaSq = (headRadius * headRadius).coerceAtLeast(0.015f)
+            val yawShiftX = -sin(yawRad) * target.faceWidth * 0.44f * corr.uniformScale
+            val pitchShiftY = sin(pitchRad) * target.faceHeight * 0.38f * corr.uniformScale
+
             val rbfSigmaSq = 0.032f
             val mouthSigmaSq = (target.faceWidth * 0.25f).let { it * it }.coerceAtLeast(0.0012f)
             val eyeSigmaSq = (target.faceWidth * 0.14f).let { it * it }.coerceAtLeast(0.0005f)
@@ -503,7 +545,6 @@ class ActorRetargeter {
                 for (col in 0..RET_COLS) {
                     val u = col.toFloat() / RET_COLS
 
-                    // 1. Global similarity transform of vertex around targetRoot -> drivingRoot
                     val relU = (u - corr.targetRoot.x) * (aspectRatio / outAspect)
                     val relV = v - corr.targetRoot.y
                     val rotU = (relU * cosR - relV * sinR) * corr.uniformScale
@@ -511,7 +552,6 @@ class ActorRetargeter {
                     val rigidX = corr.drivingRoot.x + rotU
                     val rigidY = corr.drivingRoot.y + rotV
 
-                    // 2. Multi-joint articulated displacement field from RBF joint correspondences
                     var weightSum = 0f
                     var weightedX = 0f
                     var weightedY = 0f
@@ -524,7 +564,6 @@ class ActorRetargeter {
                         val distSq = du * du + dv * dv
                         val w = exp((-distSq / rbfSigmaSq).toDouble()).toFloat()
                         if (w > 0.002f) {
-                            // Local offset preserving part geometry around joint k scaled to driving body
                             val localX = d.x + ((du * (aspectRatio / outAspect)) * cosR - dv * sinR) * corr.uniformScale
                             val localY = d.y + ((du * (aspectRatio / outAspect)) * sinR + dv * cosR) * corr.uniformScale
                             weightedX += w * localX
@@ -533,7 +572,6 @@ class ActorRetargeter {
                         }
                     }
 
-                    // Smoothly blend rigid fallback + articulated bone deformation so mesh never folds
                     val blendFactor = (weightSum / (weightSum + 0.25f)).coerceIn(0f, 0.92f)
                     var outNormX = if (weightSum > 0.001f) {
                         val artX = weightedX / weightSum
@@ -548,7 +586,19 @@ class ActorRetargeter {
                         rigidY
                     }
 
-                    // 3. Facial expression overlay (jaw, smile, eye blink)
+                    // Independent Neck-Head 3D yaw, pitch, and head-relative roll
+                    val hdx = u - target.faceCenter.x
+                    val hdy = v - target.faceCenter.y
+                    val headDistSq = hdx * hdx + hdy * hdy
+                    val headW = exp((-headDistSq / headSigmaSq).toDouble()).toFloat()
+                    if (headW > 0.01f) {
+                        val hRotDx = (hdx * cosH - hdy * sinH - hdx) * corr.uniformScale * (aspectRatio / outAspect)
+                        val hRotDy = (hdx * sinH + hdy * cosH - hdy) * corr.uniformScale
+                        outNormX += (hRotDx + yawShiftX) * headW
+                        outNormY += (hRotDy + pitchShiftY) * headW
+                    }
+
+                    // Facial expression overlay
                     val cdx = u - target.chin.x
                     val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.16f)
                     val jawW = exp((-(cdx * cdx + cdy * cdy) / mouthSigmaSq).toDouble()).toFloat()
@@ -593,7 +643,6 @@ class ActorRetargeter {
             target: PuppetTargetModel,
             signal: MotionDriveSignal
         ): FloatArray {
-            // Expression warp with yaw/pitch/roll zeroed because Canvas handles 2D alignment cleanly
             return MotionPuppetWarper.buildDeformedMesh(
                 rect = rect,
                 target = target,
@@ -643,7 +692,7 @@ class ActorRetargeter {
             srcH: Int,
             canvasW: Float,
             canvasH: Float
-        ): Float = mapNormToCanvasNormX(normX, srcW, srcH, canvasW, canvasH) * canvasW
+        ): Float = mapNormToCanvasNormX(normX, srcW, srcH, canvasW, canvasHeightFallback(canvasW, canvasH)) * canvasW
 
         private fun mapNormToCanvasY(
             normY: Float,
@@ -651,6 +700,8 @@ class ActorRetargeter {
             srcH: Int,
             canvasW: Float,
             canvasH: Float
-        ): Float = mapNormToCanvasNormY(normY, srcW, srcH, canvasW, canvasH) * canvasH
+        ): Float = mapNormToCanvasNormY(normY, srcW, srcH, canvasW, canvasHeightFallback(canvasW, canvasH)) * canvasH
+
+        private fun canvasHeightFallback(w: Float, h: Float): Float = h.coerceAtLeast(1f)
     }
 }

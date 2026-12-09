@@ -4,15 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
+import com.example.domain.model.HolisticFrameResult
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Reconstructs a clean background plate from a driving video by accumulating
  * non-person background pixels across keyframes using MediaPipe segmentation masks,
- * then smoothly inpainting any areas that remained occluded throughout the clip.
+ * smoothly inpainting occluded regions, and erasing original head regions during face swaps.
  */
 object CleanPlateBuilder {
 
@@ -49,9 +54,9 @@ object CleanPlateBuilder {
             scaledFrame.getPixels(framePixels, 0, w, 0, 0, w, h)
             if (scaledFrame !== sample.frame) scaledFrame.recycle()
 
-            val mask = sample.personCutoutMask
-            val hasMask = mask != null && !mask.isRecycled
-            if (hasMask && mask != null) {
+            val mask = sample.personCutoutMask?.takeUnless { it.isRecycled }
+            val hasMask = mask != null
+            if (mask != null) {
                 val scaledMask = Bitmap.createScaledBitmap(mask, w, h, false)
                 scaledMask.getPixels(maskPixels, 0, w, 0, 0, w, h)
                 if (scaledMask !== mask) scaledMask.recycle()
@@ -114,16 +119,13 @@ object CleanPlateBuilder {
     }
 
     /**
-     * Renders the video's clean scene into [canvas]: preserves live background pixels
-     * from [currentVideoFrame] outside the original actor silhouette, and fills the
-     * actor silhouette region cleanly from [cleanPlate] (with smooth edge feathering).
+     * Draws the reconstructed clean scene background without stamping the original person back on top.
      */
     fun composeCleanSceneFrame(
         canvas: Canvas,
         canvasWidth: Float,
         canvasHeight: Float,
         currentVideoFrame: Bitmap?,
-        currentPersonCutout: Bitmap?,
         cleanPlate: Bitmap?,
         paint: Paint
     ) {
@@ -132,23 +134,130 @@ object CleanPlateBuilder {
         } else if (currentVideoFrame != null && !currentVideoFrame.isRecycled) {
             drawCenterCropped(canvas, currentVideoFrame, canvasWidth, canvasHeight, paint)
         }
+    }
 
-        // If we have both current live frame and clean plate, keep sharp live background
-        // away from the person while suppressing original actor ghosting inside mask.
-        if (currentVideoFrame != null && !currentVideoFrame.isRecycled &&
-            cleanPlate != null && !cleanPlate.isRecycled &&
-            currentPersonCutout != null && !currentPersonCutout.isRecycled
-        ) {
-            // Paint crisp non-person areas from current video on top of clean plate
-            // by using a small 2D composite on downscaled strip if needed; to stay fast
-            // at 20 FPS, cleanPlate already represents the video's scene accurately,
-            // so we blend subtle edge lighting on top at low alpha away from center.
-            val prevAlpha = paint.alpha
-            paint.alpha = 56
-            drawCenterCropped(canvas, currentVideoFrame, canvasWidth, canvasHeight, paint)
-            paint.alpha = prevAlpha
-            // Re-stamp clean plate softly over actor bounding area if face/pose occluded
+    /**
+     * Erases the original actor's head/hair/ears/chin region in [HEAD_FACE_SWAP] mode by sampling
+     * clean surrounding background colors from [cleanPlate] or periphery pixels of [drivingBitmap].
+     */
+    fun eraseOriginalHeadRegion(
+        canvas: Canvas,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        drivingFrame: HolisticFrameResult,
+        drivingBitmap: Bitmap?,
+        cleanPlate: Bitmap? = null,
+        paint: Paint
+    ) {
+        val nose = drivingFrame.face?.landmarks?.getOrNull(1)
+            ?: drivingFrame.poseLandmarks.getOrNull(0)
+            ?: return
+
+        val drvImgW = drivingFrame.imageWidth.coerceAtLeast(1).toFloat()
+        val drvImgH = drivingFrame.imageHeight.coerceAtLeast(1).toFloat()
+        val cropScale = max(canvasWidth / drvImgW, canvasHeight / drvImgH)
+        val drawW = drvImgW * cropScale
+        val drawH = drvImgH * cropScale
+        val offsetX = (canvasWidth - drawW) * 0.5f
+        val offsetY = (canvasHeight - drawH) * 0.5f
+
+        val cxPx = offsetX + nose.x * drawW
+        val cyPx = offsetY + (nose.y - 0.02f) * drawH
+
+        val lCheek = drivingFrame.face?.landmarks?.getOrNull(234)
+        val rCheek = drivingFrame.face?.landmarks?.getOrNull(454)
+        val faceNormW = if (lCheek != null && rCheek != null) {
+            hypot(rCheek.x - lCheek.x, rCheek.y - lCheek.y).coerceIn(0.08f, 0.55f)
+        } else {
+            0.22f
         }
+        val eraseRadius = (faceNormW * drawW * 0.85f).coerceIn(28f, min(canvasWidth, canvasHeight) * 0.45f)
+
+        if (cleanPlate != null && !cleanPlate.isRecycled) {
+            // Paint crisp cleanPlate head patch when available
+            canvas.save()
+            val clipRect = RectF(
+                cxPx - eraseRadius,
+                cyPx - eraseRadius * 1.18f,
+                cxPx + eraseRadius,
+                cyPx + eraseRadius * 1.15f
+            )
+            val path = android.graphics.Path().apply {
+                addOval(clipRect, android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(path)
+            drawCenterCropped(canvas, cleanPlate, canvasWidth, canvasHeight, paint)
+            canvas.restore()
+            return
+        }
+
+        val bgColor = sampleSurroundingSceneColor(
+            drivingBitmap = drivingBitmap,
+            centerXNorm = nose.x,
+            centerYNorm = nose.y,
+            offsetNormX = faceNormW * 1.35f
+        )
+        val prevColor = paint.color
+        val prevStyle = paint.style
+        val prevShader = paint.shader
+
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = bgColor
+        canvas.save()
+        canvas.translate(cxPx, cyPx)
+        canvas.scale(1f, 1.18f)
+        canvas.translate(-cxPx, -cyPx)
+        canvas.drawCircle(cxPx, cyPx, eraseRadius * 0.62f, paint)
+
+        paint.shader = RadialGradient(
+            cxPx,
+            cyPx,
+            eraseRadius * 1.18f,
+            intArrayOf(
+                Color.argb(245, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)),
+                Color.argb(200, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)),
+                Color.argb(0, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor))
+            ),
+            floatArrayOf(0f, 0.60f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cxPx, cyPx, eraseRadius * 1.18f, paint)
+        canvas.restore()
+
+        paint.shader = prevShader
+        paint.color = prevColor
+        paint.style = prevStyle
+    }
+
+    internal fun sampleSurroundingSceneColor(
+        drivingBitmap: Bitmap?,
+        centerXNorm: Float,
+        centerYNorm: Float,
+        offsetNormX: Float
+    ): Int {
+        if (drivingBitmap == null || drivingBitmap.isRecycled) return Color.rgb(18, 22, 32)
+        val w = drivingBitmap.width
+        val h = drivingBitmap.height
+        val sampleCoords = listOf(
+            (centerXNorm - offsetNormX).coerceIn(0.02f, 0.98f) to (centerYNorm - 0.14f).coerceIn(0.02f, 0.98f),
+            (centerXNorm + offsetNormX).coerceIn(0.02f, 0.98f) to (centerYNorm - 0.14f).coerceIn(0.02f, 0.98f),
+            centerXNorm.coerceIn(0.02f, 0.98f) to (centerYNorm - offsetNormX * 1.5f).coerceIn(0.02f, 0.98f)
+        )
+        var r = 0
+        var g = 0
+        var b = 0
+        for ((nx, ny) in sampleCoords) {
+            val px = drivingBitmap.getPixel(
+                (nx * (w - 1)).roundToInt().coerceIn(0, w - 1),
+                (ny * (h - 1)).roundToInt().coerceIn(0, h - 1)
+            )
+            r += Color.red(px)
+            g += Color.green(px)
+            b += Color.blue(px)
+        }
+        val n = sampleCoords.size
+        return Color.rgb(r / n, g / n, b / n)
     }
 
     private fun isDilatedBackground(
@@ -158,14 +267,14 @@ object CleanPlateBuilder {
         x: Int,
         y: Int
     ): Boolean {
-        // Dilate person mask slightly (radius ~4px) so clothing fringes don't bleed into plate
+        // Dilate person mask generously (~7px) so clothing/hair fringes never leak into cleanPlate
         val step = 2
-        for (dy in -4..4 step step) {
+        for (dy in -7..7 step step) {
             val ny = (y + dy).coerceIn(0, h - 1)
             val row = ny * w
-            for (dx in -4..4 step step) {
+            for (dx in -7..7 step step) {
                 val nx = (x + dx).coerceIn(0, w - 1)
-                if (Color.alpha(maskPixels[row + nx]) > 45) {
+                if (Color.alpha(maskPixels[row + nx]) > 24) {
                     return false
                 }
             }
@@ -180,7 +289,7 @@ object CleanPlateBuilder {
 
         val working = pixels.copyOf()
 
-        // Horizontal left-right edge propagation for occluded interior pixels
+        // Horizontal left-right edge propagation
         for (y in 0 until h) {
             val row = y * w
             var lastValidX = -1
@@ -211,7 +320,7 @@ object CleanPlateBuilder {
             }
         }
 
-        // Smooth filled hole region vertically so transitions match lighting gradients
+        // Smooth filled hole region vertically so transitions match background gradients
         val blurred = working.copyOf()
         for (y in 1 until h - 1) {
             val row = y * w

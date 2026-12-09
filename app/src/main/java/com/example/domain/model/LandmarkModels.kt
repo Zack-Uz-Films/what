@@ -92,11 +92,34 @@ enum class VirtualBackgroundType(val label: String) {
     CUSTOM_PHOTO("Rasm Foni")
 }
 
+enum class CinemaCameraEffect(val label: String) {
+    NONE("Oddiy"),
+    HANDHELD("Handheld"),
+    CRASH_ZOOM("Crash Zoom"),
+    ORBIT_SWAY("Orbit Sway")
+}
+
+enum class FilmLutFilter(val label: String) {
+    NONE("Tabiiy"),
+    TEAL_ORANGE("Teal & Orange"),
+    CYBERPUNK("Kiberpunk"),
+    RETRO_VHS("Retro VHS"),
+    NOIR("Noir Oq-Qora")
+}
+
+enum class VoiceFilterEffect(val label: String) {
+    NONE("Asl Ovoz"),
+    DEEP_BASS("Deep Bass"),
+    ROBOT("Robot"),
+    ECHO("Studio Exo")
+}
+
 enum class ReelsTemplate(
     val label: String,
     val aspect916: Boolean,
     val splitDuet: Boolean,
-    val defaultAr: ArEffectType?
+    val defaultAr: ArEffectType?,
+    val beforeAfterWipe: Boolean = false
 ) {
     STANDARD(
         label = "Asl o'lcham",
@@ -115,6 +138,13 @@ enum class ReelsTemplate(
         aspect916 = true,
         splitDuet = true,
         defaultAr = null
+    ),
+    BEFORE_AFTER_WIPE(
+        label = "Before / After",
+        aspect916 = true,
+        splitDuet = false,
+        defaultAr = null,
+        beforeAfterWipe = true
     ),
     VIRAL_CHALLENGE(
         label = "Trend Toj 9:16",

@@ -1,0 +1,179 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in Google creator profile scoped exclusively to the owning user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Creator display name (1 to 60 characters)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional avatar URL from Google profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "StudioPreset": {
+      "title": "StudioPreset",
+      "description": "Cloud-synced MAX studio recipe saved by a signed-in creator.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the parent /users/{userId} path."
+        },
+        "title": {
+          "type": "string",
+          "description": "Recipe title (2 to 60 characters)."
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Optional summary note (up to 140 characters)."
+        },
+        "replaceMode": {
+          "type": "string",
+          "enum": ["AUTO", "FULL_ACTOR", "HEAD_FACE_SWAP"]
+        },
+        "cameraFx": {
+          "type": "string",
+          "enum": ["NONE", "HANDHELD", "CRASH_ZOOM", "ORBIT_SWAY"]
+        },
+        "filmLut": {
+          "type": "string",
+          "enum": ["NONE", "TEAL_ORANGE", "CYBERPUNK", "RETRO_VHS", "NOIR"]
+        },
+        "voiceFx": {
+          "type": "string",
+          "enum": ["NONE", "DEEP_BASS", "ROBOT", "ECHO"]
+        },
+        "arEffect": {
+          "type": "string",
+          "enum": ["NONE", "NEON_AURA", "CYBER_MASK", "HALO_CROWN", "SPARK_TRAIL", "LASER_BEAMS", "ANIME_SPARKLE"]
+        },
+        "templateMode": {
+          "type": "string",
+          "enum": ["REELS_9_16", "DUET_SPLIT", "BEFORE_AFTER_WIPE", "ARENA_SPOTLIGHT"]
+        },
+        "motionBlurTrail": {
+          "type": "boolean"
+        },
+        "export1080p": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "replaceMode",
+        "cameraFx",
+        "filmLut",
+        "voiceFx",
+        "arEffect",
+        "templateMode",
+        "motionBlurTrail",
+        "export1080p",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrendTemplate": {
+      "title": "TrendTemplate",
+      "description": "Read-only public viral trend template synced to signed-in creators.",
+      "type": "object",
+      "properties": {
+        "visibility": {
+          "type": "string",
+          "enum": ["PUBLIC"]
+        },
+        "title": {
+          "type": "string"
+        },
+        "badge": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "replaceMode": {
+          "type": "string"
+        },
+        "cameraFx": {
+          "type": "string"
+        },
+        "filmLut": {
+          "type": "string"
+        },
+        "voiceFx": {
+          "type": "string"
+        },
+        "arEffect": {
+          "type": "string"
+        },
+        "templateMode": {
+          "type": "string"
+        },
+        "motionBlurTrail": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "visibility",
+        "title",
+        "badge",
+        "description",
+        "replaceMode",
+        "cameraFx",
+        "filmLut",
+        "voiceFx",
+        "arEffect",
+        "templateMode",
+        "motionBlurTrail",
+        "sortOrder"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private creator profile keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/studio_presets/{presetId}": {
+      "schema": { "$ref": "#/entities/StudioPreset" },
+      "description": "Owner-only cloud-synced studio FX recipes."
+    },
+    "/trend_templates/{templateId}": {
+      "schema": { "$ref": "#/entities/TrendTemplate" },
+      "description": "Read-only curated viral trend templates filtered by visibility == PUBLIC."
+    }
+  }
+}

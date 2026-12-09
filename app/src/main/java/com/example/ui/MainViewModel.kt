@@ -16,9 +16,12 @@ import com.example.data.local.ExportedClipEntity
 import com.example.data.local.MotionScanDatabase
 import com.example.data.local.OverlayPreferences
 import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.StudioPresetDoc
 import com.example.domain.analyzer.GestureArController
 import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.ArEffectType
+import com.example.domain.model.CinemaCameraEffect
+import com.example.domain.model.FilmLutFilter
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.MotionTrailPoint
 import com.example.domain.model.PresetAvatar
@@ -26,6 +29,7 @@ import com.example.domain.model.ReelsTemplate
 import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
 import com.example.domain.model.VirtualBackgroundType
+import com.example.domain.model.VoiceFilterEffect
 import com.example.domain.puppet.MotionDriveSignal
 import com.example.domain.puppet.MotionPuppetWarper
 import com.example.domain.puppet.PuppetTargetModel
@@ -82,9 +86,17 @@ data class VideoTransferUiState(
     val isPreparingTarget: Boolean = false,
     val drivingVideoUri: Uri? = null,
     val drivingVideoName: String? = null,
+    val videoDurationMs: Long = 6_000L,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 6_000L,
     val selectedArEffect: ArEffectType = ArEffectType.NONE,
     val selectedTemplate: ReelsTemplate = ReelsTemplate.REELS_9_16,
     val replaceMode: ActorReplaceMode = ActorReplaceMode.AUTO,
+    val cameraFx: CinemaCameraEffect = CinemaCameraEffect.NONE,
+    val filmLut: FilmLutFilter = FilmLutFilter.NONE,
+    val voiceFx: VoiceFilterEffect = VoiceFilterEffect.NONE,
+    val motionBlurTrail: Boolean = false,
+    val export1080p: Boolean = false,
     val preserveVideoBackground: Boolean = true,
     val enableToneMatch: Boolean = true,
     val includePipSource: Boolean = true,
@@ -426,7 +438,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     bitmap = bitmap,
                     mode = TrackingMode.HOLISTIC,
                     preset = SpeedPreset.ACCURATE,
-                    enableSegmentation = true
+                    enableSegmentation = true,
+                    erodeForegroundEdges = true
                 )
                 val warper = MotionPuppetWarper()
                 val model = warper.buildTargetModel(bitmap, result)
@@ -467,7 +480,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     bitmap = bitmap,
                     mode = TrackingMode.HOLISTIC,
                     preset = SpeedPreset.ACCURATE,
-                    enableSegmentation = true
+                    enableSegmentation = true,
+                    erodeForegroundEdges = true
                 )
                 val warper = MotionPuppetWarper()
                 val model = warper.buildTargetModel(bitmap, result)
@@ -505,6 +519,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 jobState = TransferJobState.Idle
             )
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val dur = mp4Exporter.readVideoDurationMs(uri)
+            withContext(Dispatchers.Main) {
+                _transferState.update { cur ->
+                    if (cur.drivingVideoUri == uri) {
+                        cur.copy(
+                            videoDurationMs = dur,
+                            trimStartMs = 0L,
+                            trimEndMs = dur.coerceAtMost(15_000L)
+                        )
+                    } else cur
+                }
+            }
+        }
+    }
+
+    fun setVideoTrimRange(startMs: Long, endMs: Long) {
+        val dur = _transferState.value.videoDurationMs.coerceAtLeast(1_000L)
+        val clampedStart = startMs.coerceIn(0L, (dur - 500L).coerceAtLeast(0L))
+        val clampedEnd = endMs.coerceIn(clampedStart + 500L, minOf(dur, clampedStart + 15_000L))
+        _transferState.update {
+            it.copy(trimStartMs = clampedStart, trimEndMs = clampedEnd)
+        }
     }
 
     fun setTransferArEffect(effect: ArEffectType) {
@@ -525,6 +562,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTransferReplaceMode(mode: ActorReplaceMode) {
         _transferState.update { it.copy(replaceMode = mode) }
+    }
+
+    fun setCinemaCameraEffect(fx: CinemaCameraEffect) {
+        _transferState.update { it.copy(cameraFx = fx) }
+    }
+
+    fun setFilmLutFilter(lut: FilmLutFilter) {
+        _transferState.update { it.copy(filmLut = lut) }
+    }
+
+    fun setVoiceFilterEffect(voice: VoiceFilterEffect) {
+        _transferState.update { it.copy(voiceFx = voice) }
+    }
+
+    fun toggleMotionBlurTrail() {
+        _transferState.update { it.copy(motionBlurTrail = !it.motionBlurTrail) }
+    }
+
+    fun toggleExport1080p() {
+        _transferState.update { it.copy(export1080p = !it.export1080p) }
+    }
+
+    fun applyCloudPreset(preset: StudioPresetDoc) {
+        _transferState.update {
+            it.copy(
+                replaceMode = preset.replaceModeEnum(),
+                cameraFx = preset.cameraFxEnum(),
+                filmLut = preset.filmLutEnum(),
+                voiceFx = preset.voiceFxEnum(),
+                selectedArEffect = preset.arEffectEnum(),
+                selectedTemplate = preset.templateEnum(),
+                motionBlurTrail = preset.motionBlurTrail,
+                export1080p = preset.export1080p
+            )
+        }
     }
 
     fun togglePreserveVideoBackground() {
@@ -564,6 +636,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     arEffect = state.selectedArEffect,
                     template = state.selectedTemplate,
                     replaceMode = state.replaceMode,
+                    cameraFx = state.cameraFx,
+                    filmLut = state.filmLut,
+                    voiceFx = state.voiceFx,
+                    motionBlurTrail = state.motionBlurTrail,
+                    export1080p = state.export1080p,
+                    trimStartMs = state.trimStartMs,
+                    trimEndMs = state.trimEndMs,
                     preserveVideoBackground = state.preserveVideoBackground,
                     enableToneMatch = state.enableToneMatch,
                     includePipSource = state.includePipSource,

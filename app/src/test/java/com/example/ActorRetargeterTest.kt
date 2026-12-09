@@ -125,4 +125,43 @@ class ActorRetargeterTest {
         val centerIdx = ((ActorRetargeter.RET_ROWS / 2) * (ActorRetargeter.RET_COLS + 1) + (ActorRetargeter.RET_COLS / 2)) * 2
         assertTrue("Mesh X should follow driving actor X=${corr.drivingRoot.x * 544f}, got ${mesh[centerIdx]}", mesh[centerIdx] > 320f)
     }
+
+    @Test
+    fun `sorted eye roll stays within acute head tilt bounds even when eye indices reverse horizontally`() {
+        val normalRoll = ActorRetargeter.computeSortedEyeRollDeg(0.40f, 0.30f, 0.60f, 0.32f)
+        val reversedRoll = ActorRetargeter.computeSortedEyeRollDeg(0.60f, 0.32f, 0.40f, 0.30f)
+
+        assertEquals(normalRoll, reversedRoll, 0.01f)
+        assertTrue("Roll must stay small (~5.7 deg), never +-180 flip; got $reversedRoll", reversedRoll in -15f..15f)
+    }
+
+    @Test
+    fun `head yaw delta moves forehead vertices independently even when shoulders stay stationary`() {
+        val target = makeTestTarget(hasFullBody = true)
+        val driving = makeDrivingPose(rootX = 0.5f, shoulderSpan = 0.24f)
+        val corr = ActorRetargeter.buildCorrespondences(target, driving, 544f, 960f)
+
+        val neutralMesh = ActorRetargeter.buildArticulatedRetargetMesh(
+            canvasWidth = 544f,
+            canvasHeight = 960f,
+            target = target,
+            signal = MotionDriveSignal(yawDeltaDeg = 0f),
+            corr = corr
+        )
+        val turnedMesh = ActorRetargeter.buildArticulatedRetargetMesh(
+            canvasWidth = 544f,
+            canvasHeight = 960f,
+            target = target,
+            signal = MotionDriveSignal(yawDeltaDeg = 32f),
+            corr = corr
+        )
+
+        val headRow = (target.faceCenter.y * ActorRetargeter.RET_ROWS).toInt()
+        val headCol = (target.faceCenter.x * ActorRetargeter.RET_COLS).toInt()
+        val vertIdx = (headRow * (ActorRetargeter.RET_COLS + 1) + headCol) * 2
+        assertTrue(
+            "Head X must shift smoothly when yawDeltaDeg=32 (neutral=${neutralMesh[vertIdx]}, turned=${turnedMesh[vertIdx]})",
+            kotlin.math.abs(turnedMesh[vertIdx] - neutralMesh[vertIdx]) > 5f
+        )
+    }
 }

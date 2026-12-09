@@ -31,32 +31,48 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.remote.CloudPresetsRepository
+import com.example.ui.CloudStudioViewModel
 import com.example.ui.MainViewModel
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.PhotoAnalyzerScreen
 import com.example.ui.screens.TelemetryHistoryScreen
 import com.example.ui.screens.VideoTransferScreen
+import com.example.ui.screens.signOutWithCleanup
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.MotionScanTheme
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateElevated
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextSecondary
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 const val ROUTE_LIVE = "live"
@@ -109,15 +125,67 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MotionScanTheme {
-                MotionScanApp()
+                AppRootContent()
             }
         }
     }
 }
 
 @Composable
+fun AppRootContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        val uid = user.uid
+        key(uid) {
+            val repository = remember(uid) {
+                CloudPresetsRepository(context.applicationContext)
+            }
+            val cloudViewModel: CloudStudioViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer { CloudStudioViewModel(repository, uid) }
+                }
+            )
+            LaunchedEffect(uid) {
+                cloudViewModel.syncProfile(
+                    displayName = user.displayName,
+                    photoUrl = user.photoUrl?.toString()
+                )
+            }
+            val mainViewModel: MainViewModel = viewModel(key = "main_$uid")
+            MotionScanApp(
+                viewModel = mainViewModel,
+                cloudViewModel = cloudViewModel,
+                onSignOut = {
+                    signOutWithCleanup(credentialManager, scope) {
+                        currentUser = null
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
 fun MotionScanApp(
-    viewModel: MainViewModel = viewModel()
+    viewModel: MainViewModel = viewModel(),
+    cloudViewModel: CloudStudioViewModel? = null,
+    onSignOut: (() -> Unit)? = null
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -231,6 +299,8 @@ fun MotionScanApp(
                     composable(ROUTE_VIDEO_TRANSFER) {
                         VideoTransferScreen(
                             viewModel = viewModel,
+                            cloudViewModel = cloudViewModel,
+                            onSignOut = onSignOut,
                             onShowMessage = showMessage
                         )
                     }
