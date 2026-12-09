@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
@@ -21,6 +22,7 @@ import android.view.Surface
 import androidx.core.content.FileProvider
 import com.example.domain.model.ArEffectType
 import com.example.domain.model.HolisticFrameResult
+import com.example.domain.model.ReelsTemplate
 import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
 import com.example.domain.puppet.MotionDriveSignal
@@ -33,10 +35,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -46,7 +48,8 @@ data class ExportedVideoResult(
     val durationMs: Long,
     val frameCount: Int,
     val width: Int,
-    val height: Int
+    val height: Int,
+    val hasAudio: Boolean = false
 )
 
 class Mp4VideoExporter(private val context: Context) {
@@ -58,7 +61,10 @@ class Mp4VideoExporter(private val context: Context) {
         trackingMode: TrackingMode = TrackingMode.HOLISTIC,
         speedPreset: SpeedPreset = SpeedPreset.FAST,
         arEffect: ArEffectType = ArEffectType.NONE,
+        template: ReelsTemplate = ReelsTemplate.STANDARD,
         includePipSource: Boolean = false,
+        preserveAudio: Boolean = true,
+        includeWatermark: Boolean = true,
         onProgress: (progress: Float, stageLabel: String, previewBitmap: Bitmap?) -> Unit
     ): ExportedVideoResult {
         val retriever = MediaMetadataRetriever()
@@ -69,18 +75,51 @@ class Mp4VideoExporter(private val context: Context) {
         val fileName = "MotionScan_$timeStamp.mp4"
         val tempFile = File(ensureTempVideoDir(), fileName)
 
-        // Compute output resolution aligned to 16px, max 720p portrait/landscape matching target photo
-        val aspect = targetBitmap.width.toFloat() / targetBitmap.height.coerceAtLeast(1).toFloat()
-        val (rawW, rawH) = if (aspect >= 1f) {
-            720 to (720f / aspect).roundToInt().coerceIn(368, 720)
+        // Compute output resolution aligned to 16px: 544x960 for 9:16 Reels templates, or aspect-matched
+        val (outW, outH) = if (template.aspect916) {
+            544 to 960
         } else {
-            (720f * aspect).roundToInt().coerceIn(368, 720) to 720
+            val aspect = targetBitmap.width.toFloat() / targetBitmap.height.coerceAtLeast(1).toFloat()
+            val (rawW, rawH) = if (aspect >= 1f) {
+                720 to (720f / aspect).roundToInt().coerceIn(368, 720)
+            } else {
+                (720f * aspect).roundToInt().coerceIn(368, 720) to 720
+            }
+            ((rawW + 8) / 16 * 16).coerceAtLeast(368) to ((rawH + 8) / 16 * 16).coerceAtLeast(368)
         }
-        val outW = ((rawW + 8) / 16 * 16).coerceAtLeast(368)
-        val outH = ((rawH + 8) / 16 * 16).coerceAtLeast(368)
+
+        val effectiveArEffect = if (arEffect == ArEffectType.NONE && template.defaultAr != null) {
+            template.defaultAr
+        } else {
+            arEffect
+        }
 
         val fps = 20
         val maxDurationMs = 15_000L
+
+        var audioExtractor: MediaExtractor? = null
+        var audioTrackSourceIndex = -1
+        var audioFormat: MediaFormat? = null
+
+        if (preserveAudio) {
+            runCatching {
+                val extractor = MediaExtractor()
+                extractor.setDataSource(context, drivingVideoUri, null)
+                for (t in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(t)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                    if (mime.startsWith("audio/mp4a")) {
+                        audioExtractor = extractor
+                        audioTrackSourceIndex = t
+                        audioFormat = fmt
+                        break
+                    }
+                }
+                if (audioTrackSourceIndex < 0) {
+                    extractor.release()
+                }
+            }
+        }
 
         try {
             retriever.setDataSource(context, drivingVideoUri)
@@ -93,13 +132,17 @@ class Mp4VideoExporter(private val context: Context) {
             onProgress(0.03f, "Model ishga tushirilmoqda...", null)
             videoEngine.ensureInitialized(trackingMode, speedPreset)
 
-            val session = Mp4EncodeSession(tempFile, outW, outH, fps)
+            val session = Mp4EncodeSession(tempFile, outW, outH, fps, audioFormat)
             val previewBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             val previewCanvas = Canvas(previewBmp)
             val bgPaint = Paint().apply { color = Color.parseColor("#090D16") }
             val pipBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 4f
+                color = Color.parseColor("#00E5FF")
+            }
+            val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                strokeWidth = 6f
                 color = Color.parseColor("#00E5FF")
             }
 
@@ -152,37 +195,81 @@ class Mp4VideoExporter(private val context: Context) {
 
                     val drawFrameContent: (Canvas) -> Unit = { canvas ->
                         canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
-                        warper.renderWarpedPuppet(
-                            canvas = canvas,
-                            canvasWidth = outW.toFloat(),
-                            canvasHeight = outH.toFloat(),
-                            target = targetModel,
-                            signal = signal,
-                            cropToFill = true
-                        )
-                        if (arEffect != ArEffectType.NONE && drivingFrame != null) {
-                            // Map AR effect onto target anchor region if desired, or driving frame
-                            val mappedFrame = adaptResultToTarget(drivingFrame, targetModel)
-                            ArEffectsRenderer.drawEffect(
+
+                        if (template.splitDuet) {
+                            // Top half: Target Puppet + AR Effect
+                            val halfH = outH * 0.5f
+                            canvas.save()
+                            canvas.clipRect(0f, 0f, outW.toFloat(), halfH)
+                            warper.renderWarpedPuppet(
+                                canvas = canvas,
+                                canvasWidth = outW.toFloat(),
+                                canvasHeight = halfH,
+                                target = targetModel,
+                                signal = signal,
+                                cropToFill = true
+                            )
+                            if (effectiveArEffect != ArEffectType.NONE && drivingFrame != null) {
+                                val mapped = adaptResultToTarget(drivingFrame, targetModel)
+                                ArEffectsRenderer.drawEffect(
+                                    canvas = canvas,
+                                    canvasWidth = outW.toFloat(),
+                                    canvasHeight = halfH,
+                                    result = mapped,
+                                    effect = effectiveArEffect,
+                                    fillCenter = true
+                                )
+                            }
+                            canvas.restore()
+
+                            // Bottom half: Driving Video Source
+                            if (extracted != null) {
+                                canvas.save()
+                                canvas.translate(0f, halfH)
+                                canvas.clipRect(0f, 0f, outW.toFloat(), halfH)
+                                drawCenterCroppedBitmap(canvas, extracted, outW.toFloat(), halfH)
+                                canvas.restore()
+                            }
+                            canvas.drawLine(0f, halfH, outW.toFloat(), halfH, dividerPaint)
+                        } else {
+                            warper.renderWarpedPuppet(
                                 canvas = canvas,
                                 canvasWidth = outW.toFloat(),
                                 canvasHeight = outH.toFloat(),
-                                result = mappedFrame,
-                                effect = arEffect,
-                                fillCenter = true
+                                target = targetModel,
+                                signal = signal,
+                                cropToFill = true
                             )
+                            if (effectiveArEffect != ArEffectType.NONE && drivingFrame != null) {
+                                val mappedFrame = adaptResultToTarget(drivingFrame, targetModel)
+                                ArEffectsRenderer.drawEffect(
+                                    canvas = canvas,
+                                    canvasWidth = outW.toFloat(),
+                                    canvasHeight = outH.toFloat(),
+                                    result = mappedFrame,
+                                    effect = effectiveArEffect,
+                                    fillCenter = true
+                                )
+                            }
+                            if (includePipSource && extracted != null) {
+                                val pipW = outW * 0.25f
+                                val pipH = pipW * (extracted.height.toFloat() / extracted.width.coerceAtLeast(1).toFloat())
+                                val pipRect = RectF(
+                                    outW - pipW - 18f,
+                                    18f,
+                                    outW - 18f,
+                                    18f + pipH
+                                )
+                                canvas.drawBitmap(extracted, null, pipRect, null)
+                                canvas.drawRoundRect(pipRect, 12f, 12f, pipBorderPaint)
+                            }
                         }
-                        if (includePipSource && extracted != null) {
-                            val pipW = outW * 0.24f
-                            val pipH = pipW * (extracted.height.toFloat() / extracted.width.coerceAtLeast(1).toFloat())
-                            val pipRect = RectF(
-                                outW - pipW - 20f,
-                                20f,
-                                outW - 20f,
-                                20f + pipH
-                            )
-                            canvas.drawBitmap(extracted, null, pipRect, null)
-                            canvas.drawRoundRect(pipRect, 12f, 12f, pipBorderPaint)
+
+                        if (template == ReelsTemplate.VIRAL_CHALLENGE) {
+                            drawReelsTemplateChrome(canvas, outW.toFloat(), outH.toFloat())
+                        }
+                        if (includeWatermark) {
+                            drawWatermark(canvas, outW.toFloat(), outH.toFloat())
                         }
                     }
 
@@ -191,7 +278,7 @@ class Mp4VideoExporter(private val context: Context) {
 
                     if (i % 3 == 0 || i == totalFrames - 1) {
                         drawFrameContent(previewCanvas)
-                        val progress = (i + 1).toFloat() / totalFrames.toFloat()
+                        val progress = ((i + 1).toFloat() / totalFrames.toFloat()) * 0.94f
                         onProgress(
                             progress,
                             "Kadrlar generatsiya qilinmoqda: ${i + 1}/$totalFrames",
@@ -201,36 +288,54 @@ class Mp4VideoExporter(private val context: Context) {
 
                     extracted?.recycle()
                 }
-                session.finish()
+
+                // Flush video stream and copy driving audio track if present
+                session.flushVideoEnd()
+                var muxedAudio = false
+                val ext = audioExtractor
+                if (ext != null && audioTrackSourceIndex >= 0) {
+                    onProgress(0.97f, "Ovoz trekini qo'shish...", null)
+                    val maxUs = (renderedFrames * 1_000_000L) / fps
+                    muxedAudio = session.copyAudioTrack(ext, audioTrackSourceIndex, maxUs)
+                }
+                session.closeSession()
+
+                val savedUri = publishToGalleryOrShare(tempFile, fileName)
+                onProgress(1f, "Tayyor!", null)
+                return ExportedVideoResult(
+                    uri = savedUri,
+                    fileName = fileName,
+                    durationMs = (renderedFrames * 1000L) / fps,
+                    frameCount = renderedFrames,
+                    width = outW,
+                    height = outH,
+                    hasAudio = muxedAudio
+                )
             } catch (ce: CancellationException) {
                 runCatching { session.abort() }
                 throw ce
             } finally {
                 previewBmp.recycle()
             }
-
-            val savedUri = publishToGalleryOrShare(tempFile, fileName)
-            return ExportedVideoResult(
-                uri = savedUri,
-                fileName = fileName,
-                durationMs = (renderedFrames * 1000L) / fps,
-                frameCount = renderedFrames,
-                width = outW,
-                height = outH
-            )
         } finally {
+            runCatching { audioExtractor?.release() }
             runCatching { retriever.release() }
             videoEngine.close()
         }
     }
 
-    fun startLiveRecording(width: Int = 544, height: Int = 720, fps: Int = 20): LiveRecordingHandle {
+    fun startLiveRecording(
+        width: Int = 544,
+        height: Int = 960,
+        fps: Int = 20,
+        includeWatermark: Boolean = true
+    ): LiveRecordingHandle {
         val alignedW = ((width + 8) / 16 * 16).coerceIn(368, 720)
         val alignedH = ((height + 8) / 16 * 16).coerceIn(368, 960)
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val fileName = "MotionScan_Live_$timeStamp.mp4"
         val tempFile = File(ensureTempVideoDir(), fileName)
-        val session = Mp4EncodeSession(tempFile, alignedW, alignedH, fps)
+        val session = Mp4EncodeSession(tempFile, alignedW, alignedH, fps, pendingAudioFormat = null)
         return LiveRecordingHandle(
             exporter = this,
             session = session,
@@ -238,7 +343,8 @@ class Mp4VideoExporter(private val context: Context) {
             fileName = fileName,
             width = alignedW,
             height = alignedH,
-            fps = fps
+            fps = fps,
+            includeWatermark = includeWatermark
         )
     }
 
@@ -285,6 +391,17 @@ class Mp4VideoExporter(private val context: Context) {
         return Bitmap.createScaledBitmap(src, targetWidth, h, true)
     }
 
+    private fun drawCenterCroppedBitmap(canvas: Canvas, bmp: Bitmap, dstW: Float, dstH: Float) {
+        val bw = bmp.width.toFloat()
+        val bh = bmp.height.toFloat()
+        val scale = kotlin.math.max(dstW / bw, dstH / bh)
+        val drawW = bw * scale
+        val drawH = bh * scale
+        val left = (dstW - drawW) * 0.5f
+        val top = (dstH - drawH) * 0.5f
+        canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), null)
+    }
+
     private fun adaptResultToTarget(
         driving: HolisticFrameResult,
         target: PuppetTargetModel
@@ -304,6 +421,46 @@ class Mp4VideoExporter(private val context: Context) {
             face = face.copy(landmarks = shifted)
         )
     }
+
+    companion object {
+        private val wmBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(165, 9, 13, 22)
+            style = Paint.Style.FILL
+        }
+        private val wmBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(180, 0, 229, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        private val wmTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 22f
+            isFakeBoldText = true
+        }
+        private val reelsFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 245, 158, 11)
+            style = Paint.Style.STROKE
+            strokeWidth = 8f
+        }
+
+        fun drawWatermark(canvas: Canvas, w: Float, h: Float) {
+            val label = "MotionScan • AI"
+            val textW = wmTextPaint.measureText(label)
+            val padX = 16f
+            val boxW = textW + padX * 2f
+            val boxH = 38f
+            val left = w - boxW - 18f
+            val top = h - boxH - 18f
+            val rect = RectF(left, top, left + boxW, top + boxH)
+            canvas.drawRoundRect(rect, 19f, 19f, wmBgPaint)
+            canvas.drawRoundRect(rect, 19f, 19f, wmBorderPaint)
+            canvas.drawText(label, left + padX, top + 26f, wmTextPaint)
+        }
+
+        fun drawReelsTemplateChrome(canvas: Canvas, w: Float, h: Float) {
+            canvas.drawRoundRect(RectF(8f, 8f, w - 8f, h - 8f), 28f, 28f, reelsFramePaint)
+        }
+    }
 }
 
 class LiveRecordingHandle internal constructor(
@@ -313,13 +470,19 @@ class LiveRecordingHandle internal constructor(
     val fileName: String,
     val width: Int,
     val height: Int,
-    val fps: Int
+    val fps: Int,
+    private val includeWatermark: Boolean
 ) {
     private var framesWritten = 0
 
     @Synchronized
     fun writeFrame(drawBlock: (Canvas) -> Unit) {
-        session.encodeFrame(drawBlock)
+        session.encodeFrame { canvas ->
+            drawBlock(canvas)
+            if (includeWatermark) {
+                Mp4VideoExporter.drawWatermark(canvas, width.toFloat(), height.toFloat())
+            }
+        }
         framesWritten++
     }
 
@@ -330,7 +493,8 @@ class LiveRecordingHandle internal constructor(
                 session.abort()
                 null
             } else {
-                session.finish()
+                session.flushVideoEnd()
+                session.closeSession()
                 val uri = exporter.publishToGalleryOrShare(tempFile, fileName)
                 ExportedVideoResult(
                     uri = uri,
@@ -353,7 +517,8 @@ internal class Mp4EncodeSession(
     private val outputFile: File,
     private val width: Int,
     private val height: Int,
-    private val fps: Int
+    private val fps: Int,
+    private val pendingAudioFormat: MediaFormat? = null
 ) {
     private val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -367,7 +532,8 @@ internal class Mp4EncodeSession(
     }
     private val inputSurface: Surface = codec.createInputSurface()
     private val muxer: MediaMuxer
-    private var trackIndex: Int = -1
+    private var videoTrackIndex: Int = -1
+    private var audioTrackIndex: Int = -1
     private var muxerStarted: Boolean = false
     private var sampleIndex: Long = 0L
     private val frameDurationUs: Long = 1_000_000L / fps.coerceAtLeast(1)
@@ -388,8 +554,52 @@ internal class Mp4EncodeSession(
         drainEncoder(endOfStream = false)
     }
 
-    fun finish() {
+    fun flushVideoEnd() {
         drainEncoder(endOfStream = true)
+    }
+
+    fun copyAudioTrack(
+        extractor: MediaExtractor,
+        sourceTrackIndex: Int,
+        maxDurationUs: Long
+    ): Boolean {
+        if (audioTrackIndex < 0 || !muxerStarted) return false
+        return runCatching {
+            extractor.selectTrack(sourceTrackIndex)
+            extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val bufSize = pendingAudioFormat?.let {
+                if (it.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    it.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(64 * 1024)
+                } else 256 * 1024
+            } ?: (256 * 1024)
+            val byteBuf = ByteBuffer.allocateDirect(bufSize)
+            val audioInfo = MediaCodec.BufferInfo()
+            var lastPts = -1L
+
+            while (true) {
+                val sampleSize = extractor.readSampleData(byteBuf, 0)
+                if (sampleSize < 0) break
+                val ptsUs = extractor.sampleTime
+                if (ptsUs < 0 || ptsUs > maxDurationUs) break
+                val monotonicPts = if (ptsUs <= lastPts) lastPts + 1L else ptsUs
+                lastPts = monotonicPts
+
+                audioInfo.set(
+                    0,
+                    sampleSize,
+                    monotonicPts,
+                    extractor.sampleFlags
+                )
+                byteBuf.position(0)
+                byteBuf.limit(sampleSize)
+                muxer.writeSampleData(audioTrackIndex, byteBuf, audioInfo)
+                extractor.advance()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun closeSession() {
         cleanup()
     }
 
@@ -422,7 +632,12 @@ internal class Mp4EncodeSession(
                 }
                 status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     if (!muxerStarted) {
-                        trackIndex = muxer.addTrack(codec.outputFormat)
+                        videoTrackIndex = muxer.addTrack(codec.outputFormat)
+                        pendingAudioFormat?.let { audioFmt ->
+                            audioTrackIndex = runCatching {
+                                muxer.addTrack(audioFmt)
+                            }.getOrDefault(-1)
+                        }
                         muxer.start()
                         muxerStarted = true
                     }
@@ -444,7 +659,7 @@ internal class Mp4EncodeSession(
                                     bufferInfo.flags
                                 )
                             }
-                            muxer.writeSampleData(trackIndex, encodedData, normalizedInfo)
+                            muxer.writeSampleData(videoTrackIndex, encodedData, normalizedInfo)
                             sampleIndex++
                         }
                     }

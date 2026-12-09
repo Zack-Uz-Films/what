@@ -15,6 +15,8 @@ import com.example.domain.model.Point3D
 import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.ByteBufferExtractor
+import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.components.containers.Category
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
@@ -30,6 +32,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import kotlin.jvm.optionals.getOrDefault
+import kotlin.math.roundToInt
 
 class HolisticVisionEngine(
     private val context: Context,
@@ -37,8 +40,6 @@ class HolisticVisionEngine(
 ) {
     private val analyzer = BiomechanicsAnalyzer()
 
-    // Dedicated single-thread executors so GPU contexts stay thread-affine AND
-    // Pose / Hand / Face detectors execute concurrently in parallel.
     private val poseExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val handExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val faceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -56,6 +57,9 @@ class HolisticVisionEngine(
     private var activePreset: SpeedPreset? = null
 
     @Volatile
+    private var activeSegmentation: Boolean = false
+
+    @Volatile
     private var poseUsingGpu: Boolean = false
 
     @Volatile
@@ -67,16 +71,26 @@ class HolisticVisionEngine(
     private var lastFrameTimestampMs: Long = 0L
 
     @Synchronized
-    fun ensureInitialized(mode: TrackingMode, preset: SpeedPreset = SpeedPreset.FAST) {
+    fun ensureInitialized(
+        mode: TrackingMode,
+        preset: SpeedPreset = SpeedPreset.FAST,
+        enableSegmentation: Boolean = false
+    ) {
         val presetChanged = activePreset != null && activePreset != preset
         if (presetChanged) {
             closeLandmarkersOnly()
+        } else if (activeSegmentation != enableSegmentation && poseLandmarker != null) {
+            runCatching { poseExecutor.submit { runCatching { poseLandmarker?.close() } }.get() }
+            poseLandmarker = null
+            poseUsingGpu = false
         }
         activePreset = preset
+        activeSegmentation = enableSegmentation
 
-        if (mode.enablePose && poseLandmarker == null) {
+        val needPose = mode.enablePose || enableSegmentation
+        if (needPose && poseLandmarker == null) {
             val future = poseExecutor.submit(Callable {
-                createPoseLandmarker(preset)
+                createPoseLandmarker(preset, enableSegmentation)
             })
             val created = runCatching { future.get() }.getOrNull()
             poseLandmarker = created?.first
@@ -104,7 +118,8 @@ class HolisticVisionEngine(
         imageProxy: ImageProxy,
         mode: TrackingMode,
         isFrontCamera: Boolean,
-        preset: SpeedPreset = SpeedPreset.FAST
+        preset: SpeedPreset = SpeedPreset.FAST,
+        enableSegmentation: Boolean = false
     ): HolisticFrameResult {
         val rawBitmap = imageProxy.toBitmap()
         val rotation = imageProxy.imageInfo.rotationDegrees
@@ -137,7 +152,8 @@ class HolisticVisionEngine(
                 mode = mode,
                 preset = preset,
                 isMirrored = isFrontCamera,
-                isStaticImage = false
+                isStaticImage = false,
+                enableSegmentation = enableSegmentation
             )
         } finally {
             uprightBitmap.recycle()
@@ -162,7 +178,8 @@ class HolisticVisionEngine(
             mode = mode,
             preset = preset,
             isMirrored = false,
-            isStaticImage = false
+            isStaticImage = false,
+            enableSegmentation = false
         )
     }
 
@@ -177,7 +194,8 @@ class HolisticVisionEngine(
             mode = mode,
             preset = preset,
             isMirrored = false,
-            isStaticImage = true
+            isStaticImage = true,
+            enableSegmentation = false
         )
     }
 
@@ -187,14 +205,15 @@ class HolisticVisionEngine(
         mode: TrackingMode,
         preset: SpeedPreset,
         isMirrored: Boolean,
-        isStaticImage: Boolean
+        isStaticImage: Boolean,
+        enableSegmentation: Boolean
     ): HolisticFrameResult {
-        ensureInitialized(mode, preset)
+        ensureInitialized(mode, preset, enableSegmentation)
         val startMs = SystemClock.elapsedRealtime()
         val mpImage = BitmapImageBuilder(bitmap).build()
 
-        // Launch active landmarkers concurrently on their dedicated executors
-        val poseFuture: Future<PoseLandmarkerResult?>? = if (mode.enablePose) {
+        val needPose = mode.enablePose || enableSegmentation
+        val poseFuture: Future<PoseLandmarkerResult?>? = if (needPose) {
             poseExecutor.submit(Callable {
                 val detector = poseLandmarker ?: return@Callable null
                 try {
@@ -204,7 +223,7 @@ class HolisticVisionEngine(
                     Log.w(TAG, "Pose inference error, falling back to CPU if needed", t)
                     if (poseUsingGpu) {
                         runCatching { detector.close() }
-                        val fallback = createPoseLandmarker(preset.copy(preferGpu = false))
+                        val fallback = createPoseLandmarker(SpeedPreset.ACCURATE, enableSegmentation)
                         poseLandmarker = fallback.first
                         poseUsingGpu = false
                     }
@@ -257,23 +276,33 @@ class HolisticVisionEngine(
 
         var posePoints: List<Point3D> = emptyList()
         var poseWorldPoints: List<Point3D> = emptyList()
-        if (poseResult != null && poseResult.landmarks().isNotEmpty()) {
-            posePoints = poseResult.landmarks()[0].map { lm ->
-                Point3D(
-                    x = lm.x(),
-                    y = lm.y(),
-                    z = lm.z(),
-                    visibility = lm.visibility().getOrDefault(1f)
-                )
-            }
-            if (poseResult.worldLandmarks().isNotEmpty()) {
-                poseWorldPoints = poseResult.worldLandmarks()[0].map { lm ->
+        var foregroundCutout: Bitmap? = null
+
+        if (poseResult != null) {
+            if (mode.enablePose && poseResult.landmarks().isNotEmpty()) {
+                posePoints = poseResult.landmarks()[0].map { lm ->
                     Point3D(
                         x = lm.x(),
                         y = lm.y(),
                         z = lm.z(),
                         visibility = lm.visibility().getOrDefault(1f)
                     )
+                }
+                if (poseResult.worldLandmarks().isNotEmpty()) {
+                    poseWorldPoints = poseResult.worldLandmarks()[0].map { lm ->
+                        Point3D(
+                            x = lm.x(),
+                            y = lm.y(),
+                            z = lm.z(),
+                            visibility = lm.visibility().getOrDefault(1f)
+                        )
+                    }
+                }
+            }
+            if (enableSegmentation) {
+                val maskImg = poseResult.segmentationMasks().orElse(null)?.firstOrNull()
+                if (maskImg != null) {
+                    foregroundCutout = buildForegroundCutout(bitmap, maskImg, isMirrored)
                 }
             }
         }
@@ -355,10 +384,52 @@ class HolisticVisionEngine(
             hands = handDetections,
             face = faceResultAnalysis,
             bodyPosture = bodyPosture,
+            foregroundCutout = foregroundCutout,
             inferenceTimeMs = inferenceTimeMs,
             totalLandmarksCount = totalLandmarks,
             activeDelegateLabel = delegateLabel
         )
+    }
+
+    private fun buildForegroundCutout(
+        source: Bitmap,
+        maskImg: MPImage,
+        isMirrored: Boolean
+    ): Bitmap? {
+        return runCatching {
+            val mw = maskImg.width
+            val mh = maskImg.height
+            if (mw <= 0 || mh <= 0) return null
+            val scaledSrc = if (source.width == mw && source.height == mh) {
+                source
+            } else {
+                Bitmap.createScaledBitmap(source, mw, mh, false)
+            }
+            val srcPixels = IntArray(mw * mh)
+            scaledSrc.getPixels(srcPixels, 0, mw, 0, 0, mw, mh)
+            if (scaledSrc !== source) scaledSrc.recycle()
+
+            val floatBuf = ByteBufferExtractor.extract(maskImg).asFloatBuffer()
+            floatBuf.rewind()
+            val outPixels = IntArray(mw * mh)
+            for (y in 0 until mh) {
+                val rowOffset = y * mw
+                for (x in 0 until mw) {
+                    val conf = floatBuf.get(rowOffset + x)
+                    val alphaNorm = ((conf - 0.30f) / 0.32f).coerceIn(0f, 1f)
+                    val dstX = if (isMirrored) (mw - 1 - x) else x
+                    val dstIdx = rowOffset + dstX
+                    if (alphaNorm <= 0.02f) {
+                        outPixels[dstIdx] = 0
+                    } else {
+                        val rgb = srcPixels[rowOffset + x] and 0x00FFFFFF
+                        val a = (alphaNorm * 255f).roundToInt().coerceIn(0, 255)
+                        outPixels[dstIdx] = (a shl 24) or rgb
+                    }
+                }
+            }
+            Bitmap.createBitmap(outPixels, mw, mh, Bitmap.Config.ARGB_8888)
+        }.getOrNull()
     }
 
     fun resetMotion() {
@@ -376,6 +447,7 @@ class HolisticVisionEngine(
         poseUsingGpu = false
         handUsingGpu = false
         faceUsingGpu = false
+        activeSegmentation = false
     }
 
     @Synchronized
@@ -386,27 +458,30 @@ class HolisticVisionEngine(
         faceExecutor.shutdownNow()
     }
 
-    private fun createPoseLandmarker(preset: SpeedPreset): Pair<PoseLandmarker?, Boolean> {
+    private fun createPoseLandmarker(
+        preset: SpeedPreset,
+        enableSegmentation: Boolean
+    ): Pair<PoseLandmarker?, Boolean> {
         if (preset.preferGpu) {
             try {
-                return buildPoseLandmarker(preset.poseModelAsset, Delegate.GPU) to true
+                return buildPoseLandmarker(preset.poseModelAsset, Delegate.GPU, enableSegmentation) to true
             } catch (t: Throwable) {
                 Log.w(TAG, "GPU PoseLandmarker unavailable, using CPU fallback", t)
             }
         }
         return try {
-            buildPoseLandmarker(preset.poseModelAsset, Delegate.CPU) to false
+            buildPoseLandmarker(preset.poseModelAsset, Delegate.CPU, enableSegmentation) to false
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to init PoseLandmarker", t)
             null to false
         }
     }
 
-    private fun SpeedPreset.copy(preferGpu: Boolean): SpeedPreset {
-        return if (preferGpu) SpeedPreset.FAST else SpeedPreset.ACCURATE
-    }
-
-    private fun buildPoseLandmarker(modelAsset: String, delegate: Delegate): PoseLandmarker {
+    private fun buildPoseLandmarker(
+        modelAsset: String,
+        delegate: Delegate,
+        enableSegmentation: Boolean
+    ): PoseLandmarker {
         val baseOptions = BaseOptions.builder()
             .setModelAssetPath(modelAsset)
             .setDelegate(delegate)
@@ -415,6 +490,7 @@ class HolisticVisionEngine(
             .setBaseOptions(baseOptions)
             .setRunningMode(runningMode)
             .setNumPoses(1)
+            .setOutputSegmentationMasks(enableSegmentation)
             .setMinPoseDetectionConfidence(0.35f)
             .setMinPosePresenceConfidence(0.35f)
             .setMinTrackingConfidence(0.35f)

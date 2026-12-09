@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,11 +39,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -77,9 +80,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.domain.model.ArEffectType
+import com.example.domain.model.PresetAvatar
+import com.example.domain.model.ReelsTemplate
 import com.example.domain.model.SpeedPreset
 import com.example.ui.MainViewModel
 import com.example.ui.TransferJobState
+import com.example.ui.drawableRes
+import com.example.ui.components.ProUpgradeSheet
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.ElectricCyan
@@ -101,6 +108,7 @@ fun VideoTransferScreen(
 ) {
     val context = LocalContext.current
     val state by viewModel.transferState.collectAsStateWithLifecycle()
+    val liveState by viewModel.liveState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -119,6 +127,14 @@ fun VideoTransferScreen(
         }
     }
 
+    if (liveState.isProSheetVisible) {
+        ProUpgradeSheet(
+            isProUnlocked = prefs.isProUnlocked,
+            onTogglePro = viewModel::setProUnlocked,
+            onDismiss = viewModel::dismissProSheet
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -134,7 +150,7 @@ fun VideoTransferScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
+            // Header + PRO Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -153,6 +169,35 @@ fun VideoTransferScreen(
                         color = TextSecondary
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = if (prefs.isProUnlocked) AmberGold else SlateElevated,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, AmberGold),
+                    modifier = Modifier
+                        .testTag("transfer_pro_button")
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable { viewModel.openProSheet() }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WorkspacePremium,
+                            contentDescription = "MotionScan PRO",
+                            tint = if (prefs.isProUnlocked) ObsidianBg else AmberGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (prefs.isProUnlocked) "PRO FAOL" else "PRO",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (prefs.isProUnlocked) ObsidianBg else AmberGold
+                        )
+                    }
+                }
             }
 
             // Two-Step Media Pickers: Target Person Photo + Driving Motion Video
@@ -160,7 +205,6 @@ fun VideoTransferScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. Target Photo Card
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateCard),
                     border = BorderStroke(
@@ -228,7 +272,6 @@ fun VideoTransferScreen(
                     }
                 }
 
-                // 2. Driving Video Card
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateCard),
                     border = BorderStroke(
@@ -287,7 +330,59 @@ fun VideoTransferScreen(
                 }
             }
 
-            // Speed Mode & AR Effect Options
+            // 1-Tap Bundled 3D Trend Avatars
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Tezkor 3D Avatarlar (1 bosishda):",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PresetAvatar.entries.forEach { avatar ->
+                        Surface(
+                            color = SlateCard,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .testTag("preset_transfer_${avatar.name.lowercase()}")
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable(
+                                    enabled = !state.isPreparingTarget && state.jobState !is TransferJobState.Rendering
+                                ) {
+                                    viewModel.selectPresetTransferPhoto(avatar)
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = avatar.drawableRes()),
+                                    contentDescription = avatar.label,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = avatar.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Reels Templates, AR Effects, Audio & Speed Settings
             Surface(
                 color = SlateSurface,
                 shape = MaterialTheme.shapes.large,
@@ -303,7 +398,7 @@ fun VideoTransferScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "AR Effekt va Tezlik",
+                            text = "Shablon va Tezlik",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -329,18 +424,43 @@ fun VideoTransferScreen(
                         }
                     }
 
+                    // Reels / TikTok 9:16 Template Strip
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(
-                            ArEffectType.NONE,
-                            ArEffectType.CYBER_VISOR,
-                            ArEffectType.NEON_CROWN_WINGS,
-                            ArEffectType.HOLO_FACE_MASK
-                        ).forEach { effect ->
+                        ReelsTemplate.entries.forEach { tpl ->
+                            val selected = state.selectedTemplate == tpl
+                            Surface(
+                                color = if (selected) EmeraldMint else SlateElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, if (selected) EmeraldMint else SlateBorder),
+                                modifier = Modifier
+                                    .testTag("transfer_tpl_${tpl.name.lowercase()}")
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { viewModel.setTransferTemplate(tpl) }
+                            ) {
+                                Text(
+                                    text = tpl.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // AR Filter Strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ArEffectType.entries.forEach { effect ->
                             val selected = state.selectedArEffect == effect
                             Surface(
                                 color = if (selected) ElectricCyan else SlateElevated,
@@ -362,39 +482,84 @@ fun VideoTransferScreen(
                         }
                     }
 
+                    // Audio Sync Toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Asl videoni burchakda ko'rsatish (PiP)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = EmeraldMint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Asl video ovozini qo'shish (Audio)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         Switch(
-                            checked = state.includePipSource,
-                            onCheckedChange = { viewModel.toggleTransferPipSource() },
-                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = ElectricCyan),
-                            modifier = Modifier.testTag("transfer_pip_switch")
+                            checked = state.preserveAudio,
+                            onCheckedChange = { viewModel.togglePreserveAudio() },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = EmeraldMint),
+                            modifier = Modifier.testTag("transfer_audio_switch")
                         )
                     }
+
+                    if (!state.selectedTemplate.splitDuet) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Asl videoni burchakda ko'rsatish (PiP)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+                            Switch(
+                                checked = state.includePipSource,
+                                onCheckedChange = { viewModel.toggleTransferPipSource() },
+                                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = ElectricCyan),
+                                modifier = Modifier.testTag("transfer_pip_switch")
+                            )
+                        }
+                    }
+
+                    // Watermark indicator
+                    Text(
+                        text = if (prefs.isProUnlocked) {
+                            "PRO rejimi: Suv belgisiz toza eksport faol"
+                        } else {
+                            "Bepul rejim: 'MotionScan • AI' suv belgisi bilan (PRO da o'chiriladi)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (prefs.isProUnlocked) EmeraldMint else AmberGold
+                    )
                 }
             }
 
             // Preview / Rendering Stage
+            val stageAspect = if (state.selectedTemplate.aspect916) 9f / 16f else 3f / 4f
             Surface(
                 color = SlateCard,
                 shape = MaterialTheme.shapes.large,
                 border = BorderStroke(1.dp, SlateBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(3f / 4f)
+                    .aspectRatio(stageAspect)
             ) {
                 when (val job = state.jobState) {
                     is TransferJobState.Completed -> {
                         LoopingMp4Player(
                             uri = job.exported.uri,
+                            hasAudio = job.exported.hasAudio,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -490,7 +655,7 @@ fun VideoTransferScreen(
                                 ) {
                                     Text(
                                         text = if (state.drivingVideoUri != null) {
-                                            "Tayyor! Pastdagi tugmani bosing"
+                                            "${state.selectedTemplate.label} • Tayyor!"
                                         } else {
                                             "Endi 2-qadamda harakat videosini tanlang"
                                         },
@@ -516,13 +681,13 @@ fun VideoTransferScreen(
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = "Rasm + Video = Jonli Natija",
+                                    text = "Rasm + Video = Reels 9:16 MP4",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Shaxs rasmini va harakat videosini tanlang — ilova yuz ifodasi va tana harakatini aniq ko'chirib MP4 video yaratadi.",
+                                    text = "Shaxs rasmini va harakat videosini tanlang — yuz, tana va ovoz bilan tayyor Reels MP4 yaratiladi.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                     textAlign = TextAlign.Center
@@ -533,7 +698,7 @@ fun VideoTransferScreen(
                 }
             }
 
-            // Primary Action Row
+            // Primary Action CTA
             val canGenerate = state.targetModel != null &&
                 state.drivingVideoUri != null &&
                 !state.isPreparingTarget &&
@@ -561,7 +726,6 @@ fun VideoTransferScreen(
                 )
             }
 
-            // Completed Video Actions: Open / Share MP4
             val completed = state.jobState as? TransferJobState.Completed
             if (completed != null) {
                 Surface(
@@ -574,23 +738,18 @@ fun VideoTransferScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column {
-                                Text(
-                                    text = "MP4 Tayyor: ${completed.exported.fileName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = EmeraldMint
-                                )
-                                Text(
-                                    text = "${completed.exported.frameCount} kadr • ${completed.exported.width}×${completed.exported.height} • Movies/MotionScan",
-                                    style = MonoTelemetryStyle,
-                                    color = TextSecondary
-                                )
-                            }
+                        Column {
+                            Text(
+                                text = "MP4 Tayyor: ${completed.exported.fileName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = EmeraldMint
+                            )
+                            val audioTag = if (completed.exported.hasAudio) " • Audio ✓" else " • Video"
+                            Text(
+                                text = "${completed.exported.frameCount} kadr • ${completed.exported.width}×${completed.exported.height}$audioTag",
+                                style = MonoTelemetryStyle,
+                                color = TextSecondary
+                            )
                         }
 
                         Row(
@@ -650,6 +809,7 @@ fun VideoTransferScreen(
 @Composable
 private fun LoopingMp4Player(
     uri: Uri,
+    hasAudio: Boolean,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -690,7 +850,7 @@ private fun LoopingMp4Player(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "MP4 PREVIEW",
+                    text = if (hasAudio) "MP4 + AUDIO" else "MP4 PREVIEW",
                     style = MonoTelemetryStyle,
                     color = EmeraldMint
                 )

@@ -1,5 +1,7 @@
 package com.example.domain.model
 
+import android.graphics.Bitmap
+
 enum class TrackingMode(
     val label: String,
     val maxLandmarks: Int,
@@ -65,7 +67,55 @@ enum class ArEffectType(val label: String) {
     CYBER_VISOR("Kiber Ko'zoynak"),
     NEON_CROWN_WINGS("Toj + Qanot"),
     HAND_AURA("Kaft Energiyasi"),
-    HOLO_FACE_MASK("3D Yuz To'ri")
+    HOLO_FACE_MASK("3D Yuz To'ri"),
+    LASER_BEAMS("Lazer Nigoh"),
+    ANIME_SPARKLE("Anime Yulduzcha")
+}
+
+enum class PresetAvatar(val label: String) {
+    CYBER_HERO("Kiber"),
+    ANIME_PILOT("Anime"),
+    GOLDEN_KNIGHT("Ritsar")
+}
+
+enum class VirtualBackgroundType(val label: String) {
+    NONE("Tabiiy fon"),
+    NEON_STUDIO("Neon Studiya"),
+    COSMOS_NEBULA("Kosmos"),
+    CYBER_MATRIX("Kiber Grid"),
+    CUSTOM_PHOTO("Rasm Foni")
+}
+
+enum class ReelsTemplate(
+    val label: String,
+    val aspect916: Boolean,
+    val splitDuet: Boolean,
+    val defaultAr: ArEffectType?
+) {
+    STANDARD(
+        label = "Asl o'lcham",
+        aspect916 = false,
+        splitDuet = false,
+        defaultAr = null
+    ),
+    REELS_9_16(
+        label = "Reels 9:16",
+        aspect916 = true,
+        splitDuet = false,
+        defaultAr = null
+    ),
+    CYBER_DUET(
+        label = "Duet 9:16",
+        aspect916 = true,
+        splitDuet = true,
+        defaultAr = null
+    ),
+    VIRAL_CHALLENGE(
+        label = "Trend Toj 9:16",
+        aspect916 = true,
+        splitDuet = false,
+        defaultAr = ArEffectType.NEON_CROWN_WINGS
+    )
 }
 
 data class Point3D(
@@ -156,6 +206,7 @@ data class HolisticFrameResult(
     val hands: List<HandDetection> = emptyList(),
     val face: FaceAnalysisResult? = null,
     val bodyPosture: BodyPostureResult? = null,
+    val foregroundCutout: Bitmap? = null,
     val inferenceTimeMs: Long = 0L,
     val totalLandmarksCount: Int = 0,
     val activeDelegateLabel: String = "CPU"

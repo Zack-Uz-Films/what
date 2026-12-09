@@ -10,15 +10,21 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.local.AnalysisSnapshotEntity
+import com.example.data.local.ExportedClipEntity
 import com.example.data.local.MotionScanDatabase
 import com.example.data.local.OverlayPreferences
 import com.example.data.local.UserPreferencesRepository
+import com.example.domain.analyzer.GestureArController
 import com.example.domain.model.ArEffectType
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.MotionTrailPoint
+import com.example.domain.model.PresetAvatar
+import com.example.domain.model.ReelsTemplate
 import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
+import com.example.domain.model.VirtualBackgroundType
 import com.example.domain.puppet.MotionDriveSignal
 import com.example.domain.puppet.MotionPuppetWarper
 import com.example.domain.puppet.PuppetTargetModel
@@ -28,6 +34,7 @@ import com.example.ml.HolisticVisionEngine
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +45,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+fun PresetAvatar.drawableRes(): Int = when (this) {
+    PresetAvatar.CYBER_HERO -> R.drawable.img_avatar_cyber_hero_1796754804345
+    PresetAvatar.ANIME_PILOT -> R.drawable.img_avatar_anime_pilot_1796754804082
+    PresetAvatar.GOLDEN_KNIGHT -> R.drawable.img_avatar_golden_knight_1796754805408
+}
 
 sealed interface PhotoAnalysisUiState {
     data object Empty : PhotoAnalysisUiState
@@ -69,7 +82,9 @@ data class VideoTransferUiState(
     val drivingVideoUri: Uri? = null,
     val drivingVideoName: String? = null,
     val selectedArEffect: ArEffectType = ArEffectType.NONE,
+    val selectedTemplate: ReelsTemplate = ReelsTemplate.REELS_9_16,
     val includePipSource: Boolean = true,
+    val preserveAudio: Boolean = true,
     val jobState: TransferJobState = TransferJobState.Idle
 )
 
@@ -85,6 +100,9 @@ data class LiveCameraUiState(
     val livePuppetSignal: MotionDriveSignal = MotionDriveSignal(),
     val isPuppetFullScreen: Boolean = false,
     val isPreparingPuppet: Boolean = false,
+    val customBackgroundBitmap: Bitmap? = null,
+    val gestureTriggerBanner: String? = null,
+    val isProSheetVisible: Boolean = false,
     val isRecordingMp4: Boolean = false,
     val recordedVideoToastCounter: Int = 0,
     val lastRecordedVideo: ExportedVideoResult? = null
@@ -94,12 +112,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = MotionScanDatabase.getInstance(application)
     private val snapshotDao = database.snapshotDao()
+    private val exportedClipDao = database.exportedClipDao()
     private val prefsRepo = UserPreferencesRepository(application)
 
     private val imageEngine by lazy {
         HolisticVisionEngine(application.applicationContext, RunningMode.IMAGE)
     }
     private val liveWarper = MotionPuppetWarper()
+    private val gestureArController = GestureArController()
     val mp4Exporter by lazy { Mp4VideoExporter(application.applicationContext) }
 
     val preferences: StateFlow<OverlayPreferences> = prefsRepo.preferencesFlow
@@ -116,6 +136,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
+    val exportedClips: StateFlow<List<ExportedClipEntity>> = exportedClipDao.observeAll()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
     private val _liveState = MutableStateFlow(LiveCameraUiState())
     val liveState: StateFlow<LiveCameraUiState> = _liveState.asStateFlow()
 
@@ -126,6 +153,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val transferState: StateFlow<VideoTransferUiState> = _transferState.asStateFlow()
 
     private var transferJob: Job? = null
+    private var bannerClearJob: Job? = null
 
     private var frameCounter = 0
     private var lastFpsWindowMs = SystemClock.elapsedRealtime()
@@ -139,6 +167,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentFps = ((frameCounter * 1000f) / elapsed).roundToInt()
             frameCounter = 0
             lastFpsWindowMs = now
+        }
+
+        val currentPrefs = preferences.value
+        if (currentPrefs.gestureControlEnabled && result.hands.isNotEmpty()) {
+            val triggered = gestureArController.evaluate(
+                hands = result.hands,
+                currentEffect = currentPrefs.arEffect,
+                nowMs = now
+            )
+            if (triggered != null) {
+                setArEffect(triggered.newEffect)
+                showGestureBanner(triggered.bannerLabel)
+            }
         }
 
         val currentPuppet = _liveState.value.puppetTarget
@@ -179,6 +220,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun showGestureBanner(label: String) {
+        _liveState.update { it.copy(gestureTriggerBanner = label) }
+        bannerClearJob?.cancel()
+        bannerClearJob = viewModelScope.launch {
+            delay(2_200L)
+            _liveState.update { it.copy(gestureTriggerBanner = null) }
+        }
+    }
+
     fun toggleCameraLens() {
         _liveState.update {
             it.copy(
@@ -206,6 +256,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setArEffect(effect: ArEffectType) {
         viewModelScope.launch { prefsRepo.setArEffect(effect) }
+    }
+
+    fun setVirtualBackground(bg: VirtualBackgroundType) {
+        viewModelScope.launch { prefsRepo.setVirtualBackground(bg) }
+    }
+
+    fun loadCustomBackgroundPhoto(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = loadScaledOrientedBitmap(uri, maxDim = 1080) ?: return@launch
+            withContext(Dispatchers.Main) {
+                _liveState.update { it.copy(customBackgroundBitmap = bmp) }
+                setVirtualBackground(VirtualBackgroundType.CUSTOM_PHOTO)
+            }
+        }
+    }
+
+    fun toggleGestureControl() {
+        val next = !preferences.value.gestureControlEnabled
+        gestureArController.reset()
+        viewModelScope.launch { prefsRepo.setGestureControlEnabled(next) }
+        if (next) {
+            showGestureBanner("Ishora boshqaruvi yoqildi (V / 5 / 1 / Musht)")
+        }
+    }
+
+    fun setProUnlocked(unlocked: Boolean) {
+        viewModelScope.launch { prefsRepo.setProUnlocked(unlocked) }
+    }
+
+    fun openProSheet() {
+        _liveState.update { it.copy(isProSheetVisible = true) }
+    }
+
+    fun dismissProSheet() {
+        _liveState.update { it.copy(isProSheetVisible = false) }
     }
 
     fun toggleShowAngles() {
@@ -254,6 +339,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun loadPresetLivePuppet(preset: PresetAvatar) {
+        _liveState.update { it.copy(isPreparingPuppet = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bitmap = decodePresetAvatarBitmap(preset)
+                    ?: throw IllegalStateException("Avatar rasmini ochib bo'lmadi.")
+                val res = imageEngine.analyzeStaticBitmap(
+                    bitmap = bitmap,
+                    mode = TrackingMode.HOLISTIC,
+                    preset = SpeedPreset.ACCURATE
+                )
+                liveWarper.resetSmoothing()
+                val model = liveWarper.buildTargetModel(bitmap, res)
+                withContext(Dispatchers.Main) {
+                    _liveState.update {
+                        it.copy(
+                            puppetTarget = model,
+                            livePuppetSignal = MotionDriveSignal(),
+                            isPreparingPuppet = false
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    _liveState.update { it.copy(isPreparingPuppet = false) }
+                }
+            }
+        }
+    }
+
     fun clearLivePuppet() {
         liveWarper.resetSmoothing()
         _liveState.update {
@@ -274,6 +389,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onLiveRecordingCompleted(result: ExportedVideoResult?) {
+        if (result != null) {
+            recordExportedClip(
+                exported = result,
+                sourceType = "Kamera REC",
+                isWatermarkFree = preferences.value.isProUnlocked
+            )
+        }
         _liveState.update {
             if (result != null) {
                 it.copy(
@@ -328,6 +450,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectPresetTransferPhoto(preset: PresetAvatar) {
+        _transferState.update {
+            it.copy(isPreparingTarget = true, jobState = TransferJobState.Idle)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bitmap = decodePresetAvatarBitmap(preset)
+                    ?: throw IllegalStateException("Avatar rasmini ochib bo'lmadi.")
+                val result = imageEngine.analyzeStaticBitmap(
+                    bitmap = bitmap,
+                    mode = TrackingMode.HOLISTIC,
+                    preset = SpeedPreset.ACCURATE
+                )
+                val warper = MotionPuppetWarper()
+                val model = warper.buildTargetModel(bitmap, result)
+                withContext(Dispatchers.Main) {
+                    _transferState.update {
+                        it.copy(
+                            targetBitmap = bitmap,
+                            targetModel = model,
+                            targetLandmarksCount = result.totalLandmarksCount,
+                            isPreparingTarget = false
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _transferState.update {
+                        it.copy(
+                            isPreparingTarget = false,
+                            jobState = TransferJobState.Error(
+                                e.localizedMessage ?: "Avatar tahlilida xatolik."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun selectTransferDrivingVideo(uri: Uri) {
         val displayName = resolveDisplayName(uri) ?: "Tanlangan video"
         _transferState.update {
@@ -343,8 +505,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _transferState.update { it.copy(selectedArEffect = effect) }
     }
 
+    fun setTransferTemplate(template: ReelsTemplate) {
+        _transferState.update { it.copy(selectedTemplate = template) }
+    }
+
     fun toggleTransferPipSource() {
         _transferState.update { it.copy(includePipSource = !it.includePipSource) }
+    }
+
+    fun togglePreserveAudio() {
+        _transferState.update { it.copy(preserveAudio = !it.preserveAudio) }
     }
 
     fun startVideoMotionTransfer() {
@@ -352,7 +522,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val targetBitmap = state.targetBitmap ?: return
         val targetModel = state.targetModel ?: return
         val videoUri = state.drivingVideoUri ?: return
-        val speedPreset = preferences.value.speedPreset
+        val curPrefs = preferences.value
 
         transferJob?.cancel()
         _transferState.update {
@@ -372,9 +542,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     targetModel = targetModel,
                     drivingVideoUri = videoUri,
                     trackingMode = TrackingMode.HOLISTIC,
-                    speedPreset = speedPreset,
+                    speedPreset = curPrefs.speedPreset,
                     arEffect = state.selectedArEffect,
+                    template = state.selectedTemplate,
                     includePipSource = state.includePipSource,
+                    preserveAudio = state.preserveAudio,
+                    includeWatermark = !curPrefs.isProUnlocked,
                     onProgress = { progress, stageLabel, previewBmp ->
                         _transferState.update { cur ->
                             cur.copy(
@@ -386,6 +559,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                )
+                recordExportedClip(
+                    exported = exported,
+                    sourceType = "Video+Rasm",
+                    isWatermarkFree = curPrefs.isProUnlocked
                 )
                 withContext(Dispatchers.Main) {
                     _transferState.update {
@@ -523,6 +701,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun recordExportedClip(
+        exported: ExportedVideoResult,
+        sourceType: String,
+        isWatermarkFree: Boolean
+    ) {
+        val clip = ExportedClipEntity(
+            timestampMs = System.currentTimeMillis(),
+            fileName = exported.fileName,
+            uriString = exported.uri.toString(),
+            sourceType = sourceType,
+            width = exported.width,
+            height = exported.height,
+            frameCount = exported.frameCount,
+            hasAudio = exported.hasAudio,
+            isWatermarkFree = isWatermarkFree
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            exportedClipDao.insert(clip)
+        }
+    }
+
+    fun deleteExportedClip(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            exportedClipDao.deleteById(id)
+        }
+    }
+
+    fun clearAllExportedClips() {
+        viewModelScope.launch(Dispatchers.IO) {
+            exportedClipDao.deleteAll()
+        }
+    }
+
+    private fun decodePresetAvatarBitmap(preset: PresetAvatar, maxDim: Int = 960): Bitmap? {
+        val res = getApplication<Application>().resources
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = BitmapFactory.decodeResource(res, preset.drawableRes(), opts) ?: return null
+        val largest = max(raw.width, raw.height)
+        if (largest <= maxDim) return raw
+        val scale = maxDim.toFloat() / largest.toFloat()
+        val dstW = (raw.width * scale).roundToInt().coerceAtLeast(1)
+        val dstH = (raw.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(raw, dstW, dstH, true).also {
+            if (it !== raw) raw.recycle()
+        }
+    }
+
     private fun resolveDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver
         return runCatching {
@@ -578,6 +805,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         transferJob?.cancel()
+        bannerClearJob?.cancel()
         imageEngine.close()
     }
 }

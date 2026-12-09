@@ -105,6 +105,8 @@ object ArEffectsRenderer {
             ArEffectType.NEON_CROWN_WINGS -> drawCrownAndWings(canvas, result, ::mapPt, timeSec)
             ArEffectType.HAND_AURA -> drawHandEnergyAura(canvas, result, ::mapPt, timeSec)
             ArEffectType.HOLO_FACE_MASK -> drawHoloFaceMask(canvas, result, ::mapPt, timeSec)
+            ArEffectType.LASER_BEAMS -> drawLaserEyes(canvas, canvasWidth, canvasHeight, result, ::mapPt, timeSec)
+            ArEffectType.ANIME_SPARKLE -> drawAnimeSparkle(canvas, result, ::mapPt, timeSec)
         }
     }
 
@@ -467,6 +469,129 @@ object ArEffectsRenderer {
                 fillPaint.color = AndroidColor.WHITE
                 canvas.drawCircle(iris.x, iris.y, 3f, fillPaint)
             }
+        }
+    }
+
+    private fun drawLaserEyes(
+        canvas: AndroidCanvas,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        result: HolisticFrameResult,
+        mapPt: (Point3D) -> PointF,
+        timeSec: Float
+    ) {
+        val face = result.face ?: return
+        val pts = face.landmarks
+        if (pts.size < 468) return
+
+        val leftIris = if (pts.size >= 478) mapPt(pts[468]) else mapPt(pts[159])
+        val rightIris = if (pts.size >= 478) mapPt(pts[473]) else mapPt(pts[386])
+        val nose = mapPt(pts[1])
+
+        val bs = face.blendshapes
+        val triggerPower = max(
+            bs?.jawOpen ?: ((face.mouthOpenRatio - 0.03f) * 3f),
+            bs?.browInnerUp ?: 0f
+        ).coerceIn(0f, 1f)
+
+        val eyeList = listOf(leftIris, rightIris)
+        for (eye in eyeList) {
+            fillPaint.shader = RadialGradient(
+                eye.x, eye.y, 26f + triggerPower * 22f,
+                intArrayOf(AndroidColor.WHITE, CORAL, AndroidColor.TRANSPARENT),
+                floatArrayOf(0.15f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(eye.x, eye.y, 26f + triggerPower * 22f, fillPaint)
+            fillPaint.shader = null
+
+            strokePaint.color = CYAN
+            strokePaint.strokeWidth = 2.6f
+            canvas.drawCircle(eye.x, eye.y, 14f + sin(timeSec * 8f) * 2.5f, strokePaint)
+
+            if (triggerPower > 0.22f) {
+                val dirX = (eye.x - nose.x) * 2.4f + (if (result.isMirrored) -face.headYawDegrees else face.headYawDegrees) * 6f
+                val dirY = canvasHeight * 0.42f + (eye.y - nose.y) * 2.2f
+                val beamLen = max(canvasWidth, canvasHeight) * (0.45f + triggerPower * 0.55f)
+                val mag = hypot(dirX, dirY).coerceAtLeast(1f)
+                val endX = eye.x + (dirX / mag) * beamLen
+                val endY = eye.y + (dirY / mag) * beamLen
+
+                glowPaint.color = CORAL
+                glowPaint.strokeWidth = 24f * triggerPower + 8f
+                canvas.drawLine(eye.x, eye.y, endX, endY, glowPaint)
+
+                strokePaint.color = CYAN
+                strokePaint.strokeWidth = 10f * triggerPower + 4f
+                canvas.drawLine(eye.x, eye.y, endX, endY, strokePaint)
+
+                strokePaint.color = AndroidColor.WHITE
+                strokePaint.strokeWidth = 4f
+                canvas.drawLine(eye.x, eye.y, endX, endY, strokePaint)
+            }
+        }
+    }
+
+    private fun drawAnimeSparkle(
+        canvas: AndroidCanvas,
+        result: HolisticFrameResult,
+        mapPt: (Point3D) -> PointF,
+        timeSec: Float
+    ) {
+        val face = result.face ?: return
+        val pts = face.landmarks
+        if (pts.size < 468) return
+
+        // Luminous anime iris glow
+        if (pts.size >= 478) {
+            for (idx in intArrayOf(468, 473)) {
+                val iris = mapPt(pts[idx])
+                fillPaint.shader = RadialGradient(
+                    iris.x, iris.y, 16f,
+                    intArrayOf(AndroidColor.WHITE, CYAN, AndroidColor.TRANSPARENT),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(iris.x, iris.y, 16f, fillPaint)
+                fillPaint.shader = null
+            }
+        }
+
+        // Cyber cheek blush stripes
+        val leftCheek = mapPt(pts[50])
+        val rightCheek = mapPt(pts[280])
+        strokePaint.color = CORAL
+        strokePaint.alpha = 185
+        strokePaint.strokeWidth = 4f
+        for (cheek in listOf(leftCheek, rightCheek)) {
+            for (k in -1..1) {
+                val ox = k * 11f
+                canvas.drawLine(cheek.x + ox - 5f, cheek.y + 8f, cheek.x + ox + 5f, cheek.y - 8f, strokePaint)
+            }
+        }
+        strokePaint.alpha = 255
+
+        // Smile-triggered golden sparkles & floating star bursts
+        val smilePower = (face.blendshapes?.avgSmile ?: 0f).coerceIn(0f, 1f)
+        val starCount = if (smilePower > 0.25f) 10 else 4
+        val lTemple = mapPt(pts[127])
+        val rTemple = mapPt(pts[356])
+        val faceSpan = hypot(rTemple.x - lTemple.x, rTemple.y - lTemple.y).coerceAtLeast(80f)
+        val forehead = mapPt(pts[10])
+
+        for (i in 0 until starCount) {
+            val angle = timeSec * 1.4f + i * (2f * PI.toFloat() / starCount)
+            val rad = faceSpan * (0.68f + 0.14f * sin(timeSec * 3f + i))
+            val sx = (lTemple.x + rTemple.x) * 0.5f + cos(angle) * rad
+            val sy = forehead.y + faceSpan * 0.25f + sin(angle) * rad * 0.72f - smilePower * 25f
+            val starSize = (7f + smilePower * 8f) * (0.75f + 0.25f * sin(timeSec * 5f + i))
+            val color = if (i % 2 == 0) GOLD else CYAN
+            strokePaint.color = color
+            strokePaint.strokeWidth = 3f
+            canvas.drawLine(sx - starSize, sy, sx + starSize, sy, strokePaint)
+            canvas.drawLine(sx, sy - starSize, sx, sy + starSize, strokePaint)
+            fillPaint.color = AndroidColor.WHITE
+            canvas.drawCircle(sx, sy, 2.8f, fillPaint)
         }
     }
 }
