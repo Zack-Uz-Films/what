@@ -71,6 +71,7 @@ import com.example.ui.theme.SlateElevated
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextSecondary
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -135,6 +136,19 @@ class MainActivity : ComponentActivity() {
 fun AppRootContent() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isFirebaseConfigured = remember(context) {
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+    if (!isFirebaseConfigured) {
+        val mainViewModel: MainViewModel = viewModel(key = "main_offline")
+        MotionScanApp(
+            viewModel = mainViewModel,
+            cloudViewModel = null,
+            onSignOut = null
+        )
+        return
+    }
+
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
