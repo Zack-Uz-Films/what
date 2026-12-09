@@ -164,7 +164,8 @@ class HolisticVisionEngine(
         bitmap: Bitmap,
         frameTimestampMs: Long,
         mode: TrackingMode = TrackingMode.HOLISTIC,
-        preset: SpeedPreset = SpeedPreset.ACCURATE
+        preset: SpeedPreset = SpeedPreset.ACCURATE,
+        enableSegmentation: Boolean = false
     ): HolisticFrameResult {
         val monotonicTs = if (frameTimestampMs <= lastFrameTimestampMs) {
             lastFrameTimestampMs + 1L
@@ -179,14 +180,15 @@ class HolisticVisionEngine(
             preset = preset,
             isMirrored = false,
             isStaticImage = false,
-            enableSegmentation = false
+            enableSegmentation = enableSegmentation
         )
     }
 
     fun analyzeStaticBitmap(
         bitmap: Bitmap,
         mode: TrackingMode,
-        preset: SpeedPreset = SpeedPreset.ACCURATE
+        preset: SpeedPreset = SpeedPreset.ACCURATE,
+        enableSegmentation: Boolean = false
     ): HolisticFrameResult {
         return runInference(
             bitmap = bitmap,
@@ -195,7 +197,7 @@ class HolisticVisionEngine(
             preset = preset,
             isMirrored = false,
             isStaticImage = true,
-            enableSegmentation = false
+            enableSegmentation = enableSegmentation
         )
     }
 

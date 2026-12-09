@@ -78,6 +78,12 @@ enum class PresetAvatar(val label: String) {
     GOLDEN_KNIGHT("Ritsar")
 }
 
+enum class ActorReplaceMode(val label: String) {
+    AUTO("Avto"),
+    FULL_PERSON("To'liq Shaxs"),
+    HEAD_FACE_SWAP("Yuz + Bosh")
+}
+
 enum class VirtualBackgroundType(val label: String) {
     NONE("Tabiiy fon"),
     NEON_STUDIO("Neon Studiya"),

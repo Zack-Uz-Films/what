@@ -20,11 +20,13 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.FileProvider
+import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.ArEffectType
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.ReelsTemplate
 import com.example.domain.model.SpeedPreset
 import com.example.domain.model.TrackingMode
+import com.example.domain.puppet.ActorRetargeter
 import com.example.domain.puppet.MotionDriveSignal
 import com.example.domain.puppet.MotionPuppetWarper
 import com.example.domain.puppet.PuppetTargetModel
@@ -62,6 +64,9 @@ class Mp4VideoExporter(private val context: Context) {
         speedPreset: SpeedPreset = SpeedPreset.FAST,
         arEffect: ArEffectType = ArEffectType.NONE,
         template: ReelsTemplate = ReelsTemplate.STANDARD,
+        replaceMode: ActorReplaceMode = ActorReplaceMode.AUTO,
+        preserveVideoBackground: Boolean = true,
+        enableToneMatch: Boolean = true,
         includePipSource: Boolean = false,
         preserveAudio: Boolean = true,
         includeWatermark: Boolean = true,
@@ -70,6 +75,7 @@ class Mp4VideoExporter(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         val videoEngine = HolisticVisionEngine(context.applicationContext, RunningMode.VIDEO)
         val warper = MotionPuppetWarper()
+        val retargeter = ActorRetargeter()
 
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val fileName = "MotionScan_$timeStamp.mp4"
@@ -130,12 +136,63 @@ class Mp4VideoExporter(private val context: Context) {
             val frameStepUs = (effectiveDurationMs * 1000L) / totalFrames
 
             onProgress(0.03f, "Model ishga tushirilmoqda...", null)
-            videoEngine.ensureInitialized(trackingMode, speedPreset)
+            val needCleanPlate = preserveVideoBackground &&
+                (replaceMode == ActorReplaceMode.FULL_PERSON ||
+                    (replaceMode == ActorReplaceMode.AUTO && targetModel.hasFullBody))
+
+            var cleanPlate: Bitmap? = null
+            if (needCleanPlate) {
+                onProgress(0.05f, "1/2 Videoning sahna foni tozalanmoqda...", null)
+                videoEngine.ensureInitialized(trackingMode, speedPreset, enableSegmentation = true)
+                val sampleCount = 10
+                val samples = mutableListOf<CleanPlateBuilder.FrameMaskSample>()
+                for (s in 0 until sampleCount) {
+                    currentCoroutineContext().ensureActive()
+                    val tUs = (effectiveDurationMs * 1000L * s) / maxOf(1, sampleCount - 1)
+                    val sampleBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            tUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            speedPreset.analysisWidth,
+                            speedPreset.analysisHeight
+                        )
+                    } else {
+                        retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                    if (sampleBmp != null) {
+                        val analysisBmp = downscaleIfNeeded(sampleBmp, speedPreset.analysisWidth)
+                        val segRes = videoEngine.analyzeVideoFrame(
+                            bitmap = analysisBmp,
+                            frameTimestampMs = (tUs / 1000L).coerceAtLeast(1L),
+                            mode = TrackingMode.BODY_ONLY,
+                            preset = speedPreset,
+                            enableSegmentation = true
+                        )
+                        if (analysisBmp !== sampleBmp) analysisBmp.recycle()
+                        samples.add(CleanPlateBuilder.FrameMaskSample(sampleBmp, segRes.foregroundCutout))
+                    }
+                    val p = 0.05f + ((s + 1).toFloat() / sampleCount.toFloat()) * 0.12f
+                    onProgress(p, "1/2 Sahna foni tozalanmoqda: ${s + 1}/$sampleCount", null)
+                }
+                cleanPlate = CleanPlateBuilder.buildCleanPlate(
+                    samples = samples,
+                    targetWidth = (outW / 2).coerceAtLeast(160),
+                    targetHeight = (outH / 2).coerceAtLeast(240)
+                )
+                samples.forEach {
+                    it.frame.recycle()
+                    it.personCutoutMask?.recycle()
+                }
+                videoEngine.resetMotion()
+            }
+
+            videoEngine.ensureInitialized(trackingMode, speedPreset, enableSegmentation = false)
 
             val session = Mp4EncodeSession(tempFile, outW, outH, fps, audioFormat)
             val previewBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             val previewCanvas = Canvas(previewBmp)
             val bgPaint = Paint().apply { color = Color.parseColor("#090D16") }
+            val scenePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val pipBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 4f
@@ -170,7 +227,8 @@ class Mp4VideoExporter(private val context: Context) {
                             bitmap = analysisBmp,
                             frameTimestampMs = (timeUs / 1000L).coerceAtLeast(1L),
                             mode = trackingMode,
-                            preset = speedPreset
+                            preset = speedPreset,
+                            enableSegmentation = false
                         )
                         if (analysisBmp !== extracted) analysisBmp.recycle()
                         res
@@ -193,33 +251,100 @@ class Mp4VideoExporter(private val context: Context) {
                         MotionDriveSignal()
                     }
 
-                    val drawFrameContent: (Canvas) -> Unit = { canvas ->
-                        canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
-
-                        if (template.splitDuet) {
-                            // Top half: Target Puppet + AR Effect
-                            val halfH = outH * 0.5f
-                            canvas.save()
-                            canvas.clipRect(0f, 0f, outW.toFloat(), halfH)
-                            warper.renderWarpedPuppet(
-                                canvas = canvas,
-                                canvasWidth = outW.toFloat(),
-                                canvasHeight = halfH,
-                                target = targetModel,
-                                signal = signal,
-                                cropToFill = true
-                            )
-                            if (effectiveArEffect != ArEffectType.NONE && drivingFrame != null) {
-                                val mapped = adaptResultToTarget(drivingFrame, targetModel)
+                    val renderReplacedScene: (Canvas, Float, Float) -> Unit = { c, cw, ch ->
+                        if (drivingFrame != null) {
+                            val resolved = ActorRetargeter.resolveEffectiveMode(replaceMode, targetModel, drivingFrame)
+                            when {
+                                resolved == ActorReplaceMode.HEAD_FACE_SWAP -> {
+                                    if (extracted != null) {
+                                        drawCenterCroppedBitmap(c, extracted, cw, ch)
+                                    } else {
+                                        c.drawRect(0f, 0f, cw, ch, bgPaint)
+                                    }
+                                    retargeter.renderReplacedActor(
+                                        canvas = c,
+                                        canvasWidth = cw,
+                                        canvasHeight = ch,
+                                        target = targetModel,
+                                        drivingFrame = drivingFrame,
+                                        drivingBitmap = extracted,
+                                        signal = signal,
+                                        requestedMode = ActorReplaceMode.HEAD_FACE_SWAP,
+                                        enableToneMatch = enableToneMatch
+                                    )
+                                }
+                                preserveVideoBackground -> {
+                                    if (cleanPlate != null) {
+                                        CleanPlateBuilder.composeCleanSceneFrame(
+                                            canvas = c,
+                                            canvasWidth = cw,
+                                            canvasHeight = ch,
+                                            currentVideoFrame = extracted,
+                                            currentPersonCutout = null,
+                                            cleanPlate = cleanPlate,
+                                            paint = scenePaint
+                                        )
+                                    } else if (extracted != null) {
+                                        drawCenterCroppedBitmap(c, extracted, cw, ch)
+                                    }
+                                    retargeter.renderReplacedActor(
+                                        canvas = c,
+                                        canvasWidth = cw,
+                                        canvasHeight = ch,
+                                        target = targetModel,
+                                        drivingFrame = drivingFrame,
+                                        drivingBitmap = extracted,
+                                        signal = signal,
+                                        requestedMode = ActorReplaceMode.FULL_PERSON,
+                                        enableToneMatch = enableToneMatch
+                                    )
+                                }
+                                else -> {
+                                    c.drawRect(0f, 0f, cw, ch, bgPaint)
+                                    retargeter.renderReplacedActor(
+                                        canvas = c,
+                                        canvasWidth = cw,
+                                        canvasHeight = ch,
+                                        target = targetModel,
+                                        drivingFrame = drivingFrame,
+                                        drivingBitmap = extracted,
+                                        signal = signal,
+                                        requestedMode = ActorReplaceMode.FULL_PERSON,
+                                        enableToneMatch = false
+                                    )
+                                }
+                            }
+                            if (effectiveArEffect != ArEffectType.NONE) {
                                 ArEffectsRenderer.drawEffect(
-                                    canvas = canvas,
-                                    canvasWidth = outW.toFloat(),
-                                    canvasHeight = halfH,
-                                    result = mapped,
+                                    canvas = c,
+                                    canvasWidth = cw,
+                                    canvasHeight = ch,
+                                    result = drivingFrame,
                                     effect = effectiveArEffect,
                                     fillCenter = true
                                 )
                             }
+                        } else {
+                            warper.renderWarpedPuppet(
+                                canvas = c,
+                                canvasWidth = cw,
+                                canvasHeight = ch,
+                                target = targetModel,
+                                signal = signal,
+                                cropToFill = true
+                            )
+                        }
+                    }
+
+                    val drawFrameContent: (Canvas) -> Unit = { canvas ->
+                        canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
+
+                        if (template.splitDuet) {
+                            // Top half: Replaced Actor in Scene
+                            val halfH = outH * 0.5f
+                            canvas.save()
+                            canvas.clipRect(0f, 0f, outW.toFloat(), halfH)
+                            renderReplacedScene(canvas, outW.toFloat(), halfH)
                             canvas.restore()
 
                             // Bottom half: Driving Video Source
@@ -232,25 +357,7 @@ class Mp4VideoExporter(private val context: Context) {
                             }
                             canvas.drawLine(0f, halfH, outW.toFloat(), halfH, dividerPaint)
                         } else {
-                            warper.renderWarpedPuppet(
-                                canvas = canvas,
-                                canvasWidth = outW.toFloat(),
-                                canvasHeight = outH.toFloat(),
-                                target = targetModel,
-                                signal = signal,
-                                cropToFill = true
-                            )
-                            if (effectiveArEffect != ArEffectType.NONE && drivingFrame != null) {
-                                val mappedFrame = adaptResultToTarget(drivingFrame, targetModel)
-                                ArEffectsRenderer.drawEffect(
-                                    canvas = canvas,
-                                    canvasWidth = outW.toFloat(),
-                                    canvasHeight = outH.toFloat(),
-                                    result = mappedFrame,
-                                    effect = effectiveArEffect,
-                                    fillCenter = true
-                                )
-                            }
+                            renderReplacedScene(canvas, outW.toFloat(), outH.toFloat())
                             if (includePipSource && extracted != null) {
                                 val pipW = outW * 0.25f
                                 val pipH = pipW * (extracted.height.toFloat() / extracted.width.coerceAtLeast(1).toFloat())
@@ -278,10 +385,17 @@ class Mp4VideoExporter(private val context: Context) {
 
                     if (i % 3 == 0 || i == totalFrames - 1) {
                         drawFrameContent(previewCanvas)
-                        val progress = ((i + 1).toFloat() / totalFrames.toFloat()) * 0.94f
+                        val basePct = if (needCleanPlate) 0.17f else 0.04f
+                        val spanPct = 0.94f - basePct
+                        val progress = basePct + ((i + 1).toFloat() / totalFrames.toFloat()) * spanPct
+                        val stageTitle = if (needCleanPlate) {
+                            "2/2 Shaxs almashtirilmoqda: ${i + 1}/$totalFrames"
+                        } else {
+                            "Kadrlar yaratilmoqda: ${i + 1}/$totalFrames"
+                        }
                         onProgress(
                             progress,
-                            "Kadrlar generatsiya qilinmoqda: ${i + 1}/$totalFrames",
+                            stageTitle,
                             previewBmp.copy(Bitmap.Config.ARGB_8888, false)
                         )
                     }
@@ -316,8 +430,10 @@ class Mp4VideoExporter(private val context: Context) {
                 throw ce
             } finally {
                 previewBmp.recycle()
+                cleanPlate?.recycle()
             }
         } finally {
+            retargeter.release()
             runCatching { audioExtractor?.release() }
             runCatching { retriever.release() }
             videoEngine.close()

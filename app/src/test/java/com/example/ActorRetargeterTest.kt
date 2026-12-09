@@ -1,0 +1,128 @@
+package com.example
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import com.example.domain.model.ActorReplaceMode
+import com.example.domain.model.FaceAnalysisResult
+import com.example.domain.model.FaceBlendshapes
+import com.example.domain.model.HolisticFrameResult
+import com.example.domain.model.Point3D
+import com.example.domain.puppet.ActorRetargeter
+import com.example.domain.puppet.MotionDriveSignal
+import com.example.domain.puppet.MotionPuppetWarper
+import com.example.domain.puppet.PuppetAnchorPoint
+import com.example.domain.puppet.PuppetTargetModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ActorRetargeterTest {
+
+    private fun makeTestTarget(hasFullBody: Boolean): PuppetTargetModel {
+        val bmp = Bitmap.createBitmap(100, 160, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        return PuppetTargetModel(
+            bitmap = bmp,
+            faceCenter = PuppetAnchorPoint(0.5f, 0.22f),
+            faceWidth = 0.2f,
+            faceHeight = 0.22f,
+            leftEye = PuppetAnchorPoint(0.45f, 0.20f),
+            rightEye = PuppetAnchorPoint(0.55f, 0.20f),
+            leftBrow = PuppetAnchorPoint(0.45f, 0.17f),
+            rightBrow = PuppetAnchorPoint(0.55f, 0.17f),
+            mouthCenter = PuppetAnchorPoint(0.5f, 0.28f),
+            mouthLeft = PuppetAnchorPoint(0.46f, 0.28f),
+            mouthRight = PuppetAnchorPoint(0.54f, 0.28f),
+            chin = PuppetAnchorPoint(0.5f, 0.33f),
+            leftShoulder = PuppetAnchorPoint(0.38f, 0.38f),
+            rightShoulder = PuppetAnchorPoint(0.62f, 0.38f),
+            leftWrist = if (hasFullBody) PuppetAnchorPoint(0.30f, 0.62f) else null,
+            rightWrist = if (hasFullBody) PuppetAnchorPoint(0.70f, 0.62f) else null,
+            baseYawDeg = 0f,
+            basePitchDeg = 0f,
+            baseRollDeg = 0f,
+            hasDetectedFace = true,
+            segmentedCutout = bmp,
+            leftHip = if (hasFullBody) PuppetAnchorPoint(0.42f, 0.60f) else null,
+            rightHip = if (hasFullBody) PuppetAnchorPoint(0.58f, 0.60f) else null,
+            leftKnee = if (hasFullBody) PuppetAnchorPoint(0.42f, 0.78f) else null,
+            rightKnee = if (hasFullBody) PuppetAnchorPoint(0.58f, 0.78f) else null,
+            hasFullBody = hasFullBody
+        )
+    }
+
+    private fun makeDrivingPose(rootX: Float, shoulderSpan: Float): HolisticFrameResult {
+        val pose = MutableList(33) { Point3D(0.5f, 0.5f, 0f, 0f) }
+        pose[0] = Point3D(rootX, 0.20f, 0f, 0.99f)
+        pose[11] = Point3D(rootX - shoulderSpan * 0.5f, 0.36f, 0f, 0.99f)
+        pose[12] = Point3D(rootX + shoulderSpan * 0.5f, 0.36f, 0f, 0.99f)
+        pose[15] = Point3D(rootX - shoulderSpan * 0.9f, 0.22f, 0f, 0.99f) // raised left arm
+        pose[16] = Point3D(rootX + shoulderSpan * 0.9f, 0.55f, 0f, 0.99f)
+        pose[23] = Point3D(rootX - shoulderSpan * 0.35f, 0.58f, 0f, 0.99f)
+        pose[24] = Point3D(rootX + shoulderSpan * 0.35f, 0.58f, 0f, 0.99f)
+        pose[25] = Point3D(rootX - shoulderSpan * 0.35f, 0.76f, 0f, 0.99f)
+        pose[26] = Point3D(rootX + shoulderSpan * 0.35f, 0.76f, 0f, 0.99f)
+        val faceLm = List(468) { Point3D(rootX, 0.20f, 0f, 1f) }
+        return HolisticFrameResult(
+            timestampMs = 100L,
+            imageWidth = 544,
+            imageHeight = 960,
+            isMirrored = false,
+            poseLandmarks = pose,
+            face = FaceAnalysisResult(
+                landmarks = faceLm,
+                headYawDegrees = 5f,
+                headPitchDegrees = 0f,
+                headRollDegrees = 0f,
+                mouthOpenRatio = 0.2f,
+                expressionLabel = "Oddiy",
+                blendshapes = FaceBlendshapes(jawOpen = 0.45f)
+            )
+        )
+    }
+
+    @Test
+    fun `auto mode resolves full person for full body photo and head swap for portrait`() {
+        val driving = makeDrivingPose(0.65f, 0.24f)
+        val fullTarget = makeTestTarget(hasFullBody = true)
+        val portraitTarget = makeTestTarget(hasFullBody = false)
+
+        assertEquals(
+            ActorReplaceMode.FULL_PERSON,
+            ActorRetargeter.resolveEffectiveMode(ActorReplaceMode.AUTO, fullTarget, driving)
+        )
+        assertEquals(
+            ActorReplaceMode.HEAD_FACE_SWAP,
+            ActorRetargeter.resolveEffectiveMode(ActorReplaceMode.AUTO, portraitTarget, driving)
+        )
+    }
+
+    @Test
+    fun `correspondences translate root and scale mesh to driving actor position`() {
+        val target = makeTestTarget(hasFullBody = true)
+        val driving = makeDrivingPose(rootX = 0.72f, shoulderSpan = 0.36f)
+        val corr = ActorRetargeter.buildCorrespondences(target, driving, 544f, 960f)
+
+        assertEquals(0.72f, corr.drivingRoot.x, 0.02f)
+        assertTrue("Expected scale up from 0.24 -> 0.36 shoulders", corr.uniformScale > 1.35f)
+
+        val mesh = ActorRetargeter.buildArticulatedRetargetMesh(
+            canvasWidth = 544f,
+            canvasHeight = 960f,
+            target = target,
+            signal = MotionDriveSignal(jawOpen = 0.5f),
+            corr = corr
+        )
+        val expectedCount = (ActorRetargeter.RET_COLS + 1) * (ActorRetargeter.RET_ROWS + 1) * 2
+        assertEquals(expectedCount, mesh.size)
+        // Center vertex should move close to drivingRoot.x = 0.72 * 544 = ~391px
+        val centerIdx = ((ActorRetargeter.RET_ROWS / 2) * (ActorRetargeter.RET_COLS + 1) + (ActorRetargeter.RET_COLS / 2)) * 2
+        assertTrue("Mesh X should follow driving actor X=${corr.drivingRoot.x * 544f}, got ${mesh[centerIdx]}", mesh[centerIdx] > 320f)
+    }
+}

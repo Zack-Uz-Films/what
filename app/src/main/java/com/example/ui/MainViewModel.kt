@@ -17,6 +17,7 @@ import com.example.data.local.MotionScanDatabase
 import com.example.data.local.OverlayPreferences
 import com.example.data.local.UserPreferencesRepository
 import com.example.domain.analyzer.GestureArController
+import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.ArEffectType
 import com.example.domain.model.HolisticFrameResult
 import com.example.domain.model.MotionTrailPoint
@@ -83,6 +84,9 @@ data class VideoTransferUiState(
     val drivingVideoName: String? = null,
     val selectedArEffect: ArEffectType = ArEffectType.NONE,
     val selectedTemplate: ReelsTemplate = ReelsTemplate.REELS_9_16,
+    val replaceMode: ActorReplaceMode = ActorReplaceMode.AUTO,
+    val preserveVideoBackground: Boolean = true,
+    val enableToneMatch: Boolean = true,
     val includePipSource: Boolean = true,
     val preserveAudio: Boolean = true,
     val jobState: TransferJobState = TransferJobState.Idle
@@ -421,7 +425,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = imageEngine.analyzeStaticBitmap(
                     bitmap = bitmap,
                     mode = TrackingMode.HOLISTIC,
-                    preset = SpeedPreset.ACCURATE
+                    preset = SpeedPreset.ACCURATE,
+                    enableSegmentation = true
                 )
                 val warper = MotionPuppetWarper()
                 val model = warper.buildTargetModel(bitmap, result)
@@ -461,7 +466,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = imageEngine.analyzeStaticBitmap(
                     bitmap = bitmap,
                     mode = TrackingMode.HOLISTIC,
-                    preset = SpeedPreset.ACCURATE
+                    preset = SpeedPreset.ACCURATE,
+                    enableSegmentation = true
                 )
                 val warper = MotionPuppetWarper()
                 val model = warper.buildTargetModel(bitmap, result)
@@ -517,6 +523,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _transferState.update { it.copy(preserveAudio = !it.preserveAudio) }
     }
 
+    fun setTransferReplaceMode(mode: ActorReplaceMode) {
+        _transferState.update { it.copy(replaceMode = mode) }
+    }
+
+    fun togglePreserveVideoBackground() {
+        _transferState.update { it.copy(preserveVideoBackground = !it.preserveVideoBackground) }
+    }
+
+    fun toggleTransferToneMatch() {
+        _transferState.update { it.copy(enableToneMatch = !it.enableToneMatch) }
+    }
+
     fun startVideoMotionTransfer() {
         val state = _transferState.value
         val targetBitmap = state.targetBitmap ?: return
@@ -545,6 +563,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     speedPreset = curPrefs.speedPreset,
                     arEffect = state.selectedArEffect,
                     template = state.selectedTemplate,
+                    replaceMode = state.replaceMode,
+                    preserveVideoBackground = state.preserveVideoBackground,
+                    enableToneMatch = state.enableToneMatch,
                     includePipSource = state.includePipSource,
                     preserveAudio = state.preserveAudio,
                     includeWatermark = !curPrefs.isProUnlocked,

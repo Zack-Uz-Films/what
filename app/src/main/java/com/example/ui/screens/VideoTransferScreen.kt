@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.domain.model.ActorReplaceMode
 import com.example.domain.model.ArEffectType
 import com.example.domain.model.PresetAvatar
 import com.example.domain.model.ReelsTemplate
@@ -260,8 +261,11 @@ fun VideoTransferScreen(
                         )
                         Text(
                             text = when {
-                                state.isPreparingTarget -> "Nuqtalar aniqlanmoqda..."
-                                state.targetModel != null -> "${state.targetLandmarksCount} nuqta tayyor"
+                                state.isPreparingTarget -> "Fonsiz ajratilmoqda..."
+                                state.targetModel != null -> {
+                                    val bodyTag = if (state.targetModel?.hasFullBody == true) "To'liq tana" else "Portret"
+                                    "$bodyTag • ${state.targetLandmarksCount} nuqta"
+                                }
                                 else -> "Shaxs suratini tanlang"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -453,6 +457,40 @@ fun VideoTransferScreen(
                         }
                     }
 
+                    // Actor Replacement Mode Strip (Auto | Full Person | Head+Face Swap)
+                    Text(
+                        text = "Almashtirish usuli",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ActorReplaceMode.entries.forEach { rMode ->
+                            val selected = state.replaceMode == rMode
+                            Surface(
+                                color = if (selected) AmberGold else SlateElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, if (selected) AmberGold else SlateBorder),
+                                modifier = Modifier
+                                    .testTag("replace_mode_${rMode.name.lowercase()}")
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { viewModel.setTransferReplaceMode(rMode) }
+                            ) {
+                                Text(
+                                    text = rMode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
                     // AR Filter Strip
                     Row(
                         modifier = Modifier
@@ -480,6 +518,44 @@ fun VideoTransferScreen(
                                 )
                             }
                         }
+                    }
+
+                    // Preserve Video Scene Background Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Videoning asl sahna fonini saqlash",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = state.preserveVideoBackground,
+                            onCheckedChange = { viewModel.togglePreserveVideoBackground() },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = ElectricCyan),
+                            modifier = Modifier.testTag("transfer_scene_bg_switch")
+                        )
+                    }
+
+                    // Auto Skin/Lighting Tone Match Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Yorug'lik va rangni videoga moslash",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                        Switch(
+                            checked = state.enableToneMatch,
+                            onCheckedChange = { viewModel.toggleTransferToneMatch() },
+                            colors = SwitchDefaults.colors(checkedThumbColor = ObsidianBg, checkedTrackColor = AmberGold),
+                            modifier = Modifier.testTag("transfer_tonematch_switch")
+                        )
                     }
 
                     // Audio Sync Toggle

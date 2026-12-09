@@ -40,7 +40,17 @@ data class PuppetTargetModel(
     val baseYawDeg: Float,
     val basePitchDeg: Float,
     val baseRollDeg: Float,
-    val hasDetectedFace: Boolean
+    val hasDetectedFace: Boolean,
+    val segmentedCutout: Bitmap? = null,
+    val leftElbow: PuppetAnchorPoint? = null,
+    val rightElbow: PuppetAnchorPoint? = null,
+    val leftHip: PuppetAnchorPoint? = null,
+    val rightHip: PuppetAnchorPoint? = null,
+    val leftKnee: PuppetAnchorPoint? = null,
+    val rightKnee: PuppetAnchorPoint? = null,
+    val leftAnkle: PuppetAnchorPoint? = null,
+    val rightAnkle: PuppetAnchorPoint? = null,
+    val hasFullBody: Boolean = false
 )
 
 data class MotionDriveSignal(
@@ -136,6 +146,15 @@ class MotionPuppetWarper {
         fun posePt(idx: Int): PuppetAnchorPoint? =
             pose.getOrNull(idx)?.takeIf { it.visibility > 0.35f }?.let { PuppetAnchorPoint(it.x, it.y) }
 
+        val lShoulder = posePt(11)
+        val rShoulder = posePt(12)
+        val lHip = posePt(23)
+        val rHip = posePt(24)
+        val lKnee = posePt(25)
+        val rKnee = posePt(26)
+        val hasFullBody = lShoulder != null && rShoulder != null &&
+            lHip != null && rHip != null && (lKnee != null || rKnee != null)
+
         return PuppetTargetModel(
             bitmap = bitmap,
             faceCenter = faceCenter,
@@ -149,14 +168,24 @@ class MotionPuppetWarper {
             mouthLeft = mouthLeft,
             mouthRight = mouthRight,
             chin = chin,
-            leftShoulder = posePt(11),
-            rightShoulder = posePt(12),
+            leftShoulder = lShoulder,
+            rightShoulder = rShoulder,
             leftWrist = posePt(15),
             rightWrist = posePt(16),
             baseYawDeg = result.face?.headYawDegrees ?: 0f,
             basePitchDeg = result.face?.headPitchDegrees ?: 0f,
             baseRollDeg = result.face?.headRollDegrees ?: 0f,
-            hasDetectedFace = hasFace
+            hasDetectedFace = hasFace,
+            segmentedCutout = result.foregroundCutout,
+            leftElbow = posePt(13),
+            rightElbow = posePt(14),
+            leftHip = lHip,
+            rightHip = rHip,
+            leftKnee = lKnee,
+            rightKnee = rKnee,
+            leftAnkle = posePt(27),
+            rightAnkle = posePt(28),
+            hasFullBody = hasFullBody
         )
     }
 
