@@ -416,8 +416,8 @@ class ActorRetargeter {
     }
 
     companion object {
-        const val RET_COLS = 28
-        const val RET_ROWS = 28
+        const val RET_COLS = 34
+        const val RET_ROWS = 34
 
         /**
          * Computes roll angle in degrees using horizontally sorted eye landmarks (`minX -> maxX`),
@@ -632,16 +632,18 @@ class ActorRetargeter {
             val pitchShiftY = sin(pitchRad) * target.faceHeight * 0.38f * corr.uniformScale
 
             val rbfSigmaSq = 0.032f
-            val mouthSigmaSq = (target.faceWidth * 0.25f).let { it * it }.coerceAtLeast(0.0012f)
+            val mouthSigmaSq = (target.faceWidth * 0.22f).let { it * it }.coerceAtLeast(0.0009f)
             val eyeSigmaSq = (target.faceWidth * 0.14f).let { it * it }.coerceAtLeast(0.0005f)
 
-            val jawShiftY = signal.jawOpen * target.faceHeight * 0.20f * corr.uniformScale
-            val smileShiftX = signal.smile * target.faceWidth * 0.11f * corr.uniformScale
-            val smileLiftY = -signal.smile * target.faceHeight * 0.05f * corr.uniformScale
+            val jawShiftY = signal.jawOpen * target.faceHeight * 0.145f * corr.uniformScale
+            val smileShiftX = signal.smile * target.faceWidth * 0.10f * corr.uniformScale
+            val smileLiftY = -signal.smile * target.faceHeight * 0.045f * corr.uniformScale
+            val lipHalfBand = (target.faceHeight * 0.022f).coerceAtLeast(0.006f)
 
             var idx = 0
             for (row in 0..RET_ROWS) {
                 val v = row.toFloat() / RET_ROWS
+                val noseFade = ((v - (target.faceCenter.y + target.faceHeight * 0.04f)) / (target.faceHeight * 0.08f).coerceAtLeast(0.015f)).coerceIn(0f, 1f)
                 for (col in 0..RET_COLS) {
                     val u = col.toFloat() / RET_COLS
 
@@ -698,18 +700,19 @@ class ActorRetargeter {
                         outNormY += (hRotDy + pitchShiftY) * headW
                     }
 
-                    // Facial expression overlay (split upper/lower lip opening cleanly)
-                    if (signal.jawOpen > 0.04f) {
-                        if (v >= target.mouthCenter.y - target.faceHeight * 0.01f) {
-                            val cdx = u - target.mouthCenter.x
-                            val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.11f)
-                            val jawW = exp((-(cdx * cdx + cdy * cdy) / (mouthSigmaSq * 1.15f)).toDouble()).toFloat()
-                            outNormY += jawShiftY * 1.15f * jawW
-                        } else {
-                            val udx = u - target.mouthCenter.x
-                            val udy = v - (target.mouthCenter.y - target.faceHeight * 0.03f)
-                            val upperW = exp((-(udx * udx + udy * udy) / (mouthSigmaSq * 0.45f)).toDouble()).toFloat()
-                            outNormY -= jawShiftY * 0.22f * upperW
+                    // Smooth facial expression overlay (anatomical lip parting without vertical smearing)
+                    if (signal.jawOpen > 0.04f && noseFade > 0.01f) {
+                        val tLower = ((v - (target.mouthCenter.y - lipHalfBand * 0.35f)) / (lipHalfBand * 2.1f)).coerceIn(0f, 1f)
+                        val lowerSmooth = tLower * tLower * (3f - 2f * tLower)
+                        val cdx = u - target.mouthCenter.x
+                        val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.10f)
+                        val jawW = exp((-(cdx * cdx) / (mouthSigmaSq * 1.15f) - (cdy * cdy) / (mouthSigmaSq * 1.85f)).toDouble()).toFloat()
+                        outNormY += jawShiftY * jawW * lowerSmooth
+
+                        if (lowerSmooth < 0.85f) {
+                            val udy = v - (target.mouthCenter.y - lipHalfBand * 0.8f)
+                            val upperW = exp((-(cdx * cdx) / (mouthSigmaSq * 0.75f) - (udy * udy) / (mouthSigmaSq * 0.38f)).toDouble()).toFloat()
+                            outNormY -= jawShiftY * 0.14f * upperW * (1f - lowerSmooth) * noseFade
                         }
                     }
 

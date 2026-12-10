@@ -273,8 +273,8 @@ class MotionPuppetWarper {
     }
 
     companion object {
-        const val MESH_COLS = 24
-        const val MESH_ROWS = 24
+        const val MESH_COLS = 36
+        const val MESH_ROWS = 36
 
         // Standard 36-point MediaPipe FaceMesh outer face oval boundary (clockwise from forehead top)
         val FACE_OVAL_INDICES = listOf(
@@ -301,8 +301,8 @@ class MotionPuppetWarper {
             val rawPitch = (face?.headPitchDegrees ?: refPitch) - refPitch
             val rawRoll = ((face?.headRollDegrees ?: refRoll) - refRoll) * mirrorSign
 
-            val geoJaw = (((face?.mouthOpenRatio ?: 0.02f) - 0.020f) * 4.5f).coerceIn(0f, 1f)
-            val jawOpen = maxOf((bs?.jawOpen ?: 0f) * 1.15f, geoJaw).coerceIn(0f, 1f)
+            val geoJaw = (((face?.mouthOpenRatio ?: 0.02f) - 0.038f) * 4.4f).coerceIn(0f, 1f)
+            val jawOpen = maxOf((bs?.jawOpen ?: 0f) * 1.10f, geoJaw).coerceIn(0f, 1f)
             val smile = (bs?.avgSmile ?: 0f).coerceIn(0f, 1f)
             val blinkL = if (driving.isMirrored) (bs?.eyeBlinkRight ?: 0f) else (bs?.eyeBlinkLeft ?: 0f)
             val blinkR = if (driving.isMirrored) (bs?.eyeBlinkLeft ?: 0f) else (bs?.eyeBlinkRight ?: 0f)
@@ -425,21 +425,39 @@ class MotionPuppetWarper {
             val headRadius = max(target.faceWidth, target.faceHeight) * 1.15f
             val headSigmaSq = (headRadius * headRadius).coerceAtLeast(0.02f)
 
-            val mouthSigmaSq = (target.faceWidth * 0.26f).let { it * it }.coerceAtLeast(0.0012f)
+            val mouthSigmaSq = (target.faceWidth * 0.22f).let { it * it }.coerceAtLeast(0.0009f)
             val eyeSigmaSq = (target.faceWidth * 0.14f).let { it * it }.coerceAtLeast(0.0005f)
             val browSigmaSq = (target.faceWidth * 0.18f).let { it * it }.coerceAtLeast(0.0007f)
-            val bodySigmaSq = 0.045f
+            val bodySigmaSq = 0.055f
 
-            val yawShiftX = -sin(yawRad) * target.faceWidth * 0.54f
-            val pitchShiftY = sin(pitchRad) * target.faceHeight * 0.46f
-            val jawShiftY = signal.jawOpen * target.faceHeight * 0.28f
-            val smileShiftX = signal.smile * target.faceWidth * 0.16f
-            val smileLiftY = -signal.smile * target.faceHeight * 0.075f
-            val browLiftY = -signal.browLift * target.faceHeight * 0.088f
+            val yawShiftX = -sin(yawRad) * target.faceWidth * 0.48f
+            val pitchShiftY = sin(pitchRad) * target.faceHeight * 0.40f
+            val jawShiftY = signal.jawOpen * target.faceHeight * 0.145f
+            val smileShiftX = signal.smile * target.faceWidth * 0.13f
+            val smileLiftY = -signal.smile * target.faceHeight * 0.055f
+            val browLiftY = -signal.browLift * target.faceHeight * 0.075f
+
+            // In portrait/bust photos without segmented full-body limbs, constrain shoulder motion to gentle shrug/sway
+            val bustTorsoDx = if (target.hasFullBody) signal.torsoLeanX else signal.torsoLeanX.coerceIn(-0.06f, 0.06f)
+            val bustTorsoDy = if (target.hasFullBody) signal.torsoLiftY else signal.torsoLiftY.coerceIn(-0.04f, 0.04f)
+            val bustLArmDx = if (target.hasFullBody) signal.leftArmDeltaX else signal.leftArmDeltaX.coerceIn(-0.042f, 0.042f)
+            val bustLArmDy = if (target.hasFullBody) signal.leftArmDeltaY else signal.leftArmDeltaY.coerceIn(-0.068f, 0.042f)
+            val bustRArmDx = if (target.hasFullBody) signal.rightArmDeltaX else signal.rightArmDeltaX.coerceIn(-0.042f, 0.042f)
+            val bustRArmDy = if (target.hasFullBody) signal.rightArmDeltaY else signal.rightArmDeltaY.coerceIn(-0.068f, 0.042f)
+
+            val neckPivotCutoffV = target.chin.y + target.faceHeight * 0.24f
+            val neckBandSpan = (target.faceHeight * 0.28f).coerceAtLeast(0.05f)
+            val shoulderTopCutoffV = target.chin.y + target.faceHeight * 0.08f
+            val shoulderRampSpan = (target.faceHeight * 0.20f).coerceAtLeast(0.04f)
+            val lipHalfBand = (target.faceHeight * 0.022f).coerceAtLeast(0.006f)
 
             var idx = 0
             for (row in 0..MESH_ROWS) {
                 val v = row.toFloat() / MESH_ROWS
+                val headChestTaper = (1f - ((v - target.chin.y) / neckBandSpan).coerceIn(0f, 1f))
+                val belowChinFactor = ((v - shoulderTopCutoffV) / shoulderRampSpan).coerceIn(0f, 1f)
+                val noseFade = ((v - (target.faceCenter.y + target.faceHeight * 0.04f)) / (target.faceHeight * 0.08f).coerceAtLeast(0.015f)).coerceIn(0f, 1f)
+
                 for (col in 0..MESH_COLS) {
                     val u = col.toFloat() / MESH_COLS
 
@@ -453,18 +471,18 @@ class MotionPuppetWarper {
                         continue
                     }
 
-                    // Soft edge taper kept minimal so lower-frame shoulders/arms move freely without border pinch
                     val borderTapering = min(min(u, 1f - u), min(v, 1f - v))
-                        .let { (it / 0.055f).coerceIn(0f, 1f) }
+                        .let { (it / 0.075f).coerceIn(0f, 1f) }
 
                     var dx = 0f
                     var dy = 0f
 
-                    // 1. Head Yaw / Pitch / Roll
+                    // 1. Head Yaw / Pitch / Roll (tapers cleanly at collar so shoulders stay stable)
                     val hdx = u - target.faceCenter.x
                     val hdy = v - target.faceCenter.y
                     val headDistSq = hdx * hdx + hdy * hdy
-                    val headWeight = exp((-headDistSq / headSigmaSq).toDouble()).toFloat()
+                    val headWeight = exp((-headDistSq / headSigmaSq).toDouble()).toFloat() *
+                        if (v > neckPivotCutoffV) 0.15f else (0.25f + 0.75f * headChestTaper)
                     if (headWeight > 0.01f) {
                         val rotX = hdx * cosR - hdy * sinR - hdx
                         val rotY = hdx * sinR + hdy * cosR - hdy
@@ -472,18 +490,19 @@ class MotionPuppetWarper {
                         dy += (rotY + pitchShiftY) * headWeight
                     }
 
-                    // 2. True Upper/Lower Lip Split & Jaw Drop
-                    if (signal.jawOpen > 0.04f) {
-                        if (v >= target.mouthCenter.y - target.faceHeight * 0.01f) {
-                            val cdx = u - target.mouthCenter.x
-                            val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.11f)
-                            val jawWeight = exp((-(cdx * cdx + cdy * cdy) / (mouthSigmaSq * 1.15f)).toDouble()).toFloat()
-                            dy += jawShiftY * 1.18f * jawWeight
-                        } else {
-                            val udx = u - target.mouthCenter.x
-                            val udy = v - (target.mouthCenter.y - target.faceHeight * 0.03f)
-                            val upperW = exp((-(udx * udx + udy * udy) / (mouthSigmaSq * 0.45f)).toDouble()).toFloat()
-                            dy -= jawShiftY * 0.24f * upperW
+                    // 2. Smooth Anatomical Lip Parting & Jaw Drop (no hard row discontinuity, no lip smearing)
+                    if (signal.jawOpen > 0.04f && noseFade > 0.01f) {
+                        val tLower = ((v - (target.mouthCenter.y - lipHalfBand * 0.35f)) / (lipHalfBand * 2.1f)).coerceIn(0f, 1f)
+                        val lowerSmooth = tLower * tLower * (3f - 2f * tLower)
+                        val cdx = u - target.mouthCenter.x
+                        val cdy = v - (target.mouthCenter.y + target.faceHeight * 0.10f)
+                        val jawWeight = exp((-(cdx * cdx) / (mouthSigmaSq * 1.15f) - (cdy * cdy) / (mouthSigmaSq * 1.85f)).toDouble()).toFloat()
+                        dy += jawShiftY * jawWeight * lowerSmooth
+
+                        if (lowerSmooth < 0.85f) {
+                            val udy = v - (target.mouthCenter.y - lipHalfBand * 0.8f)
+                            val upperW = exp((-(cdx * cdx) / (mouthSigmaSq * 0.75f) - (udy * udy) / (mouthSigmaSq * 0.38f)).toDouble()).toFloat()
+                            dy -= jawShiftY * 0.14f * upperW * (1f - lowerSmooth) * noseFade
                         }
                     }
 
@@ -507,13 +526,13 @@ class MotionPuppetWarper {
                         val ex = u - target.leftEye.x
                         val ey = v - (target.leftEye.y - target.faceHeight * 0.04f)
                         val ew = exp((-(ex * ex + ey * ey) / eyeSigmaSq).toDouble()).toFloat()
-                        dy += signal.blinkLeft * target.faceHeight * 0.06f * ew
+                        dy += signal.blinkLeft * target.faceHeight * 0.055f * ew
                     }
                     if (signal.blinkRight > 0.12f) {
                         val ex = u - target.rightEye.x
                         val ey = v - (target.rightEye.y - target.faceHeight * 0.04f)
                         val ew = exp((-(ex * ex + ey * ey) / eyeSigmaSq).toDouble()).toFloat()
-                        dy += signal.blinkRight * target.faceHeight * 0.06f * ew
+                        dy += signal.blinkRight * target.faceHeight * 0.055f * ew
                     }
 
                     // 5. Eyebrow Lift
@@ -527,45 +546,47 @@ class MotionPuppetWarper {
                         dy += browLiftY * (bwL + bwR).coerceAtMost(1f)
                     }
 
-                    // 6. Upper Body, Shoulder & Arm Swing (consistent MediaPipe side coordinates: leftShoulder ~ 0.68, rightShoulder ~ 0.32)
-                    val ls = target.leftShoulder ?: PuppetAnchorPoint(
-                        (target.faceCenter.x + target.faceWidth * 0.95f).coerceIn(0.56f, 0.86f),
-                        (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
-                    )
-                    val rs = target.rightShoulder ?: PuppetAnchorPoint(
-                        (target.faceCenter.x - target.faceWidth * 0.95f).coerceIn(0.14f, 0.44f),
-                        (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
-                    )
-                    val sxMid = (ls.x + rs.x) * 0.5f
-                    val syMid = (ls.y + rs.y) * 0.5f
-                    val tdx = u - sxMid
-                    val tdy = v - syMid
-                    val tw = exp((-(tdx * tdx + tdy * tdy) / (bodySigmaSq * 1.9f)).toDouble()).toFloat()
-                    dx += signal.torsoLeanX * tw * 0.85f
-                    dy += signal.torsoLiftY * tw * 0.78f
+                    // 6. Upper Body, Shoulder & Arm Sway (strictly clamped below jawline on portraits to prevent spikes)
+                    if (belowChinFactor > 0.01f) {
+                        val ls = target.leftShoulder ?: PuppetAnchorPoint(
+                            (target.faceCenter.x + target.faceWidth * 0.95f).coerceIn(0.56f, 0.86f),
+                            (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
+                        )
+                        val rs = target.rightShoulder ?: PuppetAnchorPoint(
+                            (target.faceCenter.x - target.faceWidth * 0.95f).coerceIn(0.14f, 0.44f),
+                            (target.chin.y + target.faceHeight * 0.55f).coerceIn(0.45f, 0.84f)
+                        )
+                        val sxMid = (ls.x + rs.x) * 0.5f
+                        val syMid = (ls.y + rs.y) * 0.5f
+                        val tdx = u - sxMid
+                        val tdy = v - syMid
+                        val tw = exp((-(tdx * tdx + tdy * tdy) / (bodySigmaSq * 2.1f)).toDouble()).toFloat() * belowChinFactor
+                        dx += bustTorsoDx * tw * 0.72f
+                        dy += bustTorsoDy * tw * 0.65f
 
-                    val lTarget = target.leftWrist ?: PuppetAnchorPoint(
-                        (ls.x + 0.08f).coerceAtMost(0.92f),
-                        (ls.y + 0.14f).coerceAtMost(0.90f)
-                    )
-                    val lAx = u - lTarget.x
-                    val lAy = v - lTarget.y
-                    val lAw = exp((-(lAx * lAx + lAy * lAy) / (bodySigmaSq * 1.55f)).toDouble()).toFloat()
-                    dx += signal.leftArmDeltaX * lAw * 1.05f
-                    dy += signal.leftArmDeltaY * lAw * 1.05f
+                        val lTarget = target.leftWrist ?: PuppetAnchorPoint(
+                            (ls.x + 0.08f).coerceAtMost(0.90f),
+                            (ls.y + 0.14f).coerceAtMost(0.88f)
+                        )
+                        val lAx = u - lTarget.x
+                        val lAy = v - lTarget.y
+                        val lAw = exp((-(lAx * lAx + lAy * lAy) / (bodySigmaSq * 1.9f)).toDouble()).toFloat() * belowChinFactor
+                        dx += bustLArmDx * lAw
+                        dy += bustLArmDy * lAw
 
-                    val rTarget = target.rightWrist ?: PuppetAnchorPoint(
-                        (rs.x - 0.08f).coerceAtLeast(0.08f),
-                        (rs.y + 0.14f).coerceAtMost(0.90f)
-                    )
-                    val rAx = u - rTarget.x
-                    val rAy = v - rTarget.y
-                    val rAw = exp((-(rAx * rAx + rAy * rAy) / (bodySigmaSq * 1.55f)).toDouble()).toFloat()
-                    dx += signal.rightArmDeltaX * rAw * 1.05f
-                    dy += signal.rightArmDeltaY * rAw * 1.05f
+                        val rTarget = target.rightWrist ?: PuppetAnchorPoint(
+                            (rs.x - 0.08f).coerceAtLeast(0.10f),
+                            (rs.y + 0.14f).coerceAtMost(0.88f)
+                        )
+                        val rAx = u - rTarget.x
+                        val rAy = v - rTarget.y
+                        val rAw = exp((-(rAx * rAx + rAy * rAy) / (bodySigmaSq * 1.9f)).toDouble()).toFloat() * belowChinFactor
+                        dx += bustRArmDx * rAw
+                        dy += bustRArmDy * rAw
+                    }
 
-                    verts[idx++] = baseX + dx * w * borderTapering
-                    verts[idx++] = baseY + dy * h * borderTapering
+                    verts[idx++] = (baseX + dx * w * borderTapering).coerceIn(rect.left, rect.right)
+                    verts[idx++] = (baseY + dy * h * borderTapering).coerceIn(rect.top, rect.bottom)
                 }
             }
             return verts
@@ -631,30 +652,32 @@ class MotionPuppetWarper {
             target: PuppetTargetModel,
             signal: MotionDriveSignal
         ) {
-            if (signal.jawOpen <= 0.14f) return
+            if (signal.jawOpen <= 0.16f) return
             val mLeft = sampleMeshPoint(verts, cols, rows, target.mouthLeft.x, target.mouthLeft.y)
             val mRight = sampleMeshPoint(verts, cols, rows, target.mouthRight.x, target.mouthRight.y)
             val mouthW = hypot(mRight.x - mLeft.x, mRight.y - mLeft.y).coerceAtLeast(8f)
-            val mUpper = sampleMeshPoint(verts, cols, rows, target.mouthCenter.x, (target.mouthCenter.y - target.faceHeight * 0.015f).coerceIn(0f, 1f))
-            val mLower = sampleMeshPoint(verts, cols, rows, target.mouthCenter.x, (target.mouthCenter.y + target.faceHeight * 0.03f).coerceIn(0f, 1f))
+            val mUpper = sampleMeshPoint(verts, cols, rows, target.mouthCenter.x, (target.mouthCenter.y - target.faceHeight * 0.008f).coerceIn(0f, 1f))
+            val mLower = sampleMeshPoint(verts, cols, rows, target.mouthCenter.x, (target.mouthCenter.y + target.faceHeight * 0.020f).coerceIn(0f, 1f))
 
-            val midX = (mLeft.x + mRight.x) * 0.5f
-            val midY = (mLeft.y + mRight.y) * 0.5f
+            val midX = (mUpper.x + mLower.x) * 0.5f
+            val midY = (mUpper.y + mLower.y) * 0.5f
             val angleDeg = Math.toDegrees(
                 kotlin.math.atan2((mRight.y - mLeft.y).toDouble(), (mRight.x - mLeft.x).toDouble())
             ).toFloat()
 
             val meshGap = hypot(mLower.x - mUpper.x, mLower.y - mUpper.y)
-            val upperLift = (mouthW * signal.jawOpen * 0.12f).coerceAtLeast(1.5f)
-            val lowerDrop = max(meshGap * 0.72f, mouthW * signal.jawOpen * 0.44f).coerceAtLeast(4f)
+            val totalOpen = max(meshGap * 0.78f, mouthW * signal.jawOpen * 0.36f)
+                .coerceIn(2.5f, mouthW * 0.44f)
+            val upperLift = (totalOpen * 0.30f).coerceAtLeast(1.2f)
+            val lowerDrop = (totalOpen * 0.70f).coerceAtLeast(2.4f)
 
             canvas.save()
             canvas.translate(midX, midY)
             canvas.rotate(angleDeg)
             drawMouthCavityGeometry(
                 canvas = canvas,
-                mxL = -mouthW * 0.5f,
-                mxR = mouthW * 0.5f,
+                mxL = -mouthW * 0.45f,
+                mxR = mouthW * 0.45f,
                 cx = 0f,
                 cornerY = 0f,
                 upperY = -upperLift,

@@ -101,8 +101,10 @@ class HolisticVisionEngine(
 
         val needPose = mode.enablePose || enableSegmentation
         if (needPose && poseLandmarker == null) {
+            // In FAST mode without segmentation, run lightweight Pose on CPU XNNPACK in parallel with GPU Face+Hand to eliminate 3-way GPU queue contention
+            val posePreferGpu = preset.preferGpu && (preset != SpeedPreset.FAST || enableSegmentation)
             val future = poseExecutor.submit(Callable {
-                createPoseLandmarker(preset, enableSegmentation)
+                createPoseLandmarker(preset, enableSegmentation, posePreferGpu)
             })
             val created = runCatching { future.get() }.getOrNull()
             poseLandmarker = created?.first
@@ -606,9 +608,10 @@ class HolisticVisionEngine(
 
     private fun createPoseLandmarker(
         preset: SpeedPreset,
-        enableSegmentation: Boolean
+        enableSegmentation: Boolean,
+        preferGpu: Boolean = preset.preferGpu
     ): Pair<PoseLandmarker?, Boolean> {
-        if (preset.preferGpu) {
+        if (preferGpu) {
             try {
                 return buildPoseLandmarker(preset.poseModelAsset, Delegate.GPU, enableSegmentation) to true
             } catch (t: Throwable) {

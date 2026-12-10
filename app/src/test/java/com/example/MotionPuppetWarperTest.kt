@@ -82,9 +82,9 @@ class MotionPuppetWarperTest {
         assertEquals(400f, openJawMesh[expectedSize - 2], 0.001f)
         assertEquals(500f, openJawMesh[expectedSize - 1], 0.001f)
 
-        // Vertex near chin (col=12 -> u=0.5, row=12 -> v=0.5) must shift downward (+Y) when jaw opens
-        val chinRow = 12
-        val chinCol = 12
+        // Vertex near chin center (u=0.5, v=0.5) must shift downward (+Y) when jaw opens
+        val chinRow = MotionPuppetWarper.MESH_ROWS / 2
+        val chinCol = MotionPuppetWarper.MESH_COLS / 2
         val yIndex = (chinRow * (MotionPuppetWarper.MESH_COLS + 1) + chinCol) * 2 + 1
         assertTrue(
             "Chin vertex should drop downward when jawOpen=0.9",
@@ -226,6 +226,26 @@ class MotionPuppetWarperTest {
         assertTrue(
             "Upper lip must sit above lower lip and stretch gap cleanly when jawOpen=0.85",
             (lowerLip.y - upperLip.y) > (0.485f - 0.415f) * 500f + 12f
+        )
+
+        // Even with maximum upward hand signal (-0.48f), portrait bust shoulders must stay smoothly below jawline without spiking
+        val extremeRaiseMesh = MotionPuppetWarper.buildDeformedMesh(
+            rect,
+            model,
+            MotionDriveSignal(leftArmDeltaY = -0.48f, rightArmDeltaY = -0.48f, torsoLiftY = -0.18f)
+        )
+        val earLineY = model.faceCenter.y * 500f
+        val chinLineY = model.chin.y * 500f
+        val rShoulderVert = MotionPuppetWarper.sampleMeshPoint(
+            extremeRaiseMesh,
+            MotionPuppetWarper.MESH_COLS,
+            MotionPuppetWarper.MESH_ROWS,
+            0.25f,
+            0.78f
+        )
+        assertTrue(
+            "Portrait shoulder must never shoot upward past ear/chin line; got y=${rShoulderVert.y}, chinY=$chinLineY, earY=$earLineY",
+            rShoulderVert.y > chinLineY + 60f
         )
     }
 }

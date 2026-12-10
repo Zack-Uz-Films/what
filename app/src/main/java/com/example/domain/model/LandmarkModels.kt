@@ -48,8 +48,8 @@ enum class SpeedPreset(
 ) {
     FAST(
         label = "Tez (GPU)",
-        analysisWidth = 256,
-        analysisHeight = 192,
+        analysisWidth = 224,
+        analysisHeight = 168,
         poseModelAsset = "pose_landmarker_lite.task",
         preferGpu = true
     ),
